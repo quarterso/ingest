@@ -1,0 +1,7 @@
+# Default owner for everything in this repository.
+* @martin-k-m
+
+# Workflow and security-sensitive files get the same review, called out so a change here is never missed.
+/.github/ @martin-k-m
+/SECURITY.md @martin-k-m
+/deny.toml @martin-k-m

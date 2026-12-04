@@ -1,20 +1,19 @@
 [workspace]
 resolver = "3"
-members = ["crates/quarter-files", "crates/readers", "crates/receipt", "crates/schema"]
+members = ["crates/readers", "crates/schema", "crates/quarter-files"]
 
 [workspace.package]
 edition = "2024"
 version = "0.3.1"
 rust-version = "1.100.0"
 license = "Apache-2.0"
-repository = "https://github.com/quarterso/quarter"
+repository = "https://github.com/quarterso/ingest"
 # Nothing here can be uploaded by accident. The owner turns this off to publish.
 publish = false
 
 [workspace.dependencies]
 clap = { version = "4.6", features = ["derive"] }
 hex = "0.4"
-rand = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"

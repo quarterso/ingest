@@ -1,6 +1,4 @@
-Quarter: Quarter Ingest (the quarter-files, readers and schema crates), Quarter Receipts (the receipt crate and
-the Python verifier), Quarter Flows and Quarter Proofs (python/), the Quarter plugin and its Quarter Guard skills,
-and the Pulley exit check.
+Quarter Ingest: the quarter-files, readers and schema crates, with the quarter.files Python client.
 Copyright 2026 Martin Muskov
 
 Licensed under the Apache License, Version 2.0. See the LICENSE file.

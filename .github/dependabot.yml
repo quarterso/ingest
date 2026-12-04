@@ -1,0 +1,26 @@
+# Dependabot opens update PRs; it never merges them. There is no auto-merge workflow in this repository, by policy
+# (the tool-repo standard, section 5). A Dependabot PR is reviewed like any other, and a PR that touches .github/
+# gets the same review as any workflow change. Actions are pinned by full SHA with a version comment; Dependabot
+# bumps the SHA and that comment together and nothing looser.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels: ["dependencies"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels: ["dependencies", "github-actions"]
+
+  - package-ecosystem: pip
+    directory: "/python"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels: ["dependencies", "python"]
