@@ -25,6 +25,7 @@ fn usd() -> Columns<'static> {
         currency: CURRENCY,
         source: "checking",
         positive_is_money_in: false,
+        charges: None,
         identity: None,
         headerless: false,
         held: None,
@@ -866,7 +867,7 @@ fn card_and_spend_exports_read_as_money_out_to_the_merchant() {
                 json!({"why": format!("3 of 3 amounts in column \"Amount\" are positive and the header has a \
                 \"{card}\" column and no balance column, as a card or spend export does, so a positive amount \
                 is a charge, money out, and a negative one a refund or payment, money in, with column \
-                \"{merchant}\" as the party; give --positive-is-money-in if positive amounts are money in"),
+                \"{merchant}\" as the party; read it with --charges-negative if positive amounts are money in"),
                 "lines": 3, "named": 3, "refunds": 0, "amount_minor_by_currency": {"USD": -67_615}})
             )
         );
@@ -1251,7 +1252,7 @@ fn another_processors_export_is_refused_by_its_own_name_even_with_its_columns_na
                 &format!("its header is a {name} export, not a bank statement"),
             );
             assert!(
-                e.contains("import the bank statement its payouts reach"),
+                e.contains("read the bank statement its payouts reach"),
                 "{e}"
             );
         }
@@ -1695,6 +1696,9 @@ fn a_column_that_reads_either_way_is_refused_with_the_hint() {
             .to_string();
         assert!(e.contains("both read as different days"), "{e}");
         assert!(e.contains("--date-format %m/%d/%Y"), "{e}");
+        // The refusal names the ambiguous column and the line its dates start on.
+        assert!(e.contains("column \"Date\""), "{e}");
+        assert!(e.contains("from line 2"), "{e}");
     }
     // One row decides when it can only be read one way, and a column whose day and month are equal reads the same
     // either way.
@@ -1764,4 +1768,112 @@ fn a_books_report_is_refused_as_a_bank_statement_whatever_its_dates() {
         }
         assert!(readers::books::read(&bytes, CURRENCY).is_ok(), "{name}");
     }
+}
+
+// Header profiles rebuilt from public issuer and bank descriptions, each with a made-up test file. The sign
+// convention each normalises to is stated in its test; Quarter stores money in as positive and money out as
+// negative.
+fn us() -> Columns<'static> {
+    Columns {
+        date_format: "%m/%d/%Y",
+        ..usd()
+    }
+}
+
+// Apple Card: "Transaction Date,Clearing Date,Description,Merchant,Category,Amount (USD)". The amount sits in a
+// currency-suffixed column, and purchases are written POSITIVE with payments negative. The "Merchant" column and
+// the absence of a balance column make it a card export, so purchases normalise to money out (negative) and the
+// payment to money in (positive).
+#[test]
+fn an_apple_card_export_reads_purchases_as_money_out() {
+    let s = read(&sample("apple-card.csv"), &us()).unwrap();
+    assert_eq!(amounts(&s), [-4_500, -61_240, -1_875, 67_515]);
+    assert_eq!(s.mapping["amount"], "Amount (USD)");
+    let why = s.card_spend.expect("card export normalised to money out");
+    assert_eq!((&why["lines"], &why["refunds"]), (&json!(4), &json!(1)));
+}
+
+// A card export whose only card signal is a "Card No." column, single signed amount, no balance: purchases are
+// written POSITIVE and normalise to money out (negative).
+#[test]
+fn a_card_no_export_reads_charges_as_money_out() {
+    let s = read(&sample("card-no.csv"), &us()).unwrap();
+    assert_eq!(amounts(&s), [-4_500, -61_240, -1_875]);
+    assert!(s.card_spend.is_some());
+}
+
+// A bank statement whose date header is abbreviated "Trans. Date", with a single signed amount already in bank
+// convention (deposits positive, debits negative) and a running balance: read as written, never flipped.
+#[test]
+fn a_trans_date_bank_statement_reads_as_written() {
+    let s = read(&sample("trans-date.csv"), &us()).unwrap();
+    assert_eq!(amounts(&s), [250_000, -120_000, -8_540]);
+    assert_eq!(s.mapping["date"], "Trans. Date");
+    assert!(s.card_spend.is_none());
+}
+
+// A bank statement with split "Withdrawal Amount" and "Deposit Amount" columns: the column names the side, so a
+// deposit is money in (positive) and a withdrawal money out (negative).
+#[test]
+fn a_deposit_and_withdrawal_amount_split_reads_by_its_side() {
+    let s = read(&sample("deposit-withdrawal.csv"), &us()).unwrap();
+    assert_eq!(amounts(&s), [250_000, -120_000, -8_540]);
+    assert_eq!(
+        (s.mapping["credit"].as_str(), s.mapping["debit"].as_str()),
+        (Some("Deposit Amount"), Some("Withdrawal Amount"))
+    );
+    assert!(s.card_spend.is_none());
+}
+
+// A card export that writes charges positive and names the side in a Type column: the Type word sets the
+// direction and the amount is its magnitude, so a Sale is money out and a Return money in whatever the amount's
+// sign. This is the silent-direction bug that read a charge as money in.
+#[test]
+fn a_type_column_of_sale_and_return_sets_the_direction_from_the_magnitude() {
+    let text = "Transaction Date,Post Date,Description,Category,Type,Amount\n\
+                01/02/2026,01/03/2026,MEALKIT WEEKLY,Shopping,Sale,62.99\n\
+                01/15/2026,01/16/2026,MEALKIT REFUND,Shopping,Return,-62.99\n";
+    let s = read(text.as_bytes(), &us()).unwrap();
+    assert_eq!(amounts(&s), [-6299, 6299]);
+    assert_eq!(s.mapping["indicator"], "Type");
+    assert!(s.card_spend.is_none());
+}
+
+// A Type column clearly names the direction (it holds Sale) but one value is neither a charge nor a refund: never
+// guess, refuse and name the flags that settle it.
+#[test]
+fn a_type_column_with_an_unplaceable_word_is_refused_and_names_the_charges_flags() {
+    let text = "Transaction Date,Post Date,Description,Category,Type,Amount\n\
+                01/02/2026,01/03/2026,MEALKIT WEEKLY,Shopping,Sale,62.99\n\
+                01/10/2026,01/11/2026,MYSTERY LINE,Other,Adjustment,5.00\n";
+    let e = refused(text, &us(), "neither a charge nor a refund");
+    assert!(e.contains("--charges-positive"), "{e}");
+    assert!(e.contains("--charges-negative"), "{e}");
+}
+
+// --charges-positive reads a plain positive file as money out, with no Type or merchant column to go on.
+#[test]
+fn the_charges_positive_flag_reads_a_plain_positive_file_as_money_out() {
+    let text =
+        "Date,Description,Amount\n2026-01-02,MEALKIT WEEKLY,62.99\n2026-01-15,REFUND,-5.00\n";
+    let c = Columns {
+        charges: Some(true),
+        ..usd()
+    };
+    let s = read(text.as_bytes(), &c).unwrap();
+    assert_eq!(amounts(&s), [-6299, 500]);
+    assert!(s.card_spend.is_some());
+}
+
+// --charges-negative reads positive amounts as money in, even under a card header the reader would otherwise flip.
+#[test]
+fn the_charges_negative_flag_reads_a_card_header_as_written() {
+    let text = "Date,Description,Merchant,Amount\n2026-01-02,MEALKIT WEEKLY,MEALKIT CO,62.99\n";
+    let c = Columns {
+        charges: Some(false),
+        ..usd()
+    };
+    let s = read(text.as_bytes(), &c).unwrap();
+    assert_eq!(amounts(&s), [6299]);
+    assert!(s.card_spend.is_none());
 }

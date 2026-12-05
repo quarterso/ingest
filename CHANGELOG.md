@@ -4,6 +4,20 @@ All notable changes to Quarter Ingest are recorded here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **More CSV header profiles for card-issuer and bank exports**, rebuilt from public issuer and bank descriptions, each with its own made-up test file under `crates/readers/tests/csv/`. Quarter stores money in as positive and money out as negative, and each profile normalises to that convention:
+  - **Apple Card** exports, whose signed amount sits in an `Amount (USD)` column and whose purchases are written positive. The `Merchant` column and the absence of a running-balance column mark it a card export, so purchases read as money out and payments as money in.
+  - **Card exports that name the card column `Card No.`** (single signed amount, no balance): positive charges read as money out.
+  - **Statements whose date header is abbreviated `Trans. Date`.** Read as written (bank convention: deposits positive, debits negative).
+  - **Split `Deposit Amount`/`Withdrawal Amount` columns**, and `Credit (+)`/`Debit (-)`: the column names the side, so a deposit is money in and a withdrawal money out.
+
+### Fixed
+
+- **A card export that writes charges positive is no longer read with the direction backwards.** A CSV with a `Type` (or `Transaction Type`) column naming each line's side (Sale, Purchase, Charge → money out; Return, Refund → money in) now takes its direction from that column, with the amount read as a magnitude, so a `Sale` of `62.99` reads `amount_minor` `-6299` (money out) and a `Return` written `-2.99` reads `+299` (money in). Before, such a file read every line with no warning and every charge as money in, silently flipping every spend total. Debit/credit, signed-amount and OFX layouts were already correct and are unchanged. When the direction genuinely cannot be told (a `Type` column that names a charge but also holds a word that is neither a charge nor a refund), the file is now refused with a plain reason rather than guessed, and two flags state the convention: `read --charges-positive` (a positive amount is a charge, money out) and `read --charges-negative` (a positive amount is money in). Covered by `crates/readers/tests/personal.rs` against the made-up statements in `fixtures/personal/avery` (every line of all seven layouts reads with the documented direction), plus unit tests in `crates/readers/tests/csv.rs`.
+- **An ambiguous-date CSV is refused with a reason that says what to change.** When no reader reads a file whole and reading it as a bank CSV fails on its dates, the refusal now carries the CSV reader's own message: the ambiguous date column, the line its dates start on, and the fix (`--date-format %m/%d/%Y` for month first, or change the export's date setting). Before, such a file was refused only with the generic "no reader reads this file whole", which did not say why. The date-ambiguity messages also name the column and line when reading explicitly with `--as csv`.
+- **Refusal and other user-facing messages no longer name `quarter import`, a command this split binary does not expose.** The bank-file refusal, the "another processor's export" refusal, the Shopify payouts gap note, the CSV "another processor's export" refusal, and `check`'s `closest`/`reads_as` command strings now point at `quarter-ingest read --as KIND`. A new test (`crates/readers/tests/no_stale_commands.rs`) scans every source string in the `readers` crate and fails if any names `quarter import`, `quarter files` or `quarter run`.
+
 ## 0.3.2 (2026-12-04)
 
 The first release from this repository.

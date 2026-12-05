@@ -189,12 +189,9 @@ impl Kind {
         Kind::ALL.into_iter().find(|k| k.name() == name)
     }
 
-    // The import command that reads it.
+    // The command that reads it. This binary is `quarter-ingest read --as KIND`, not the old monorepo verb.
     pub fn command(self) -> String {
-        match self {
-            Kind::BankFile => "quarter import".into(),
-            kind => format!("quarter import {}", kind.name()),
-        }
+        format!("quarter-ingest read --as {}", self.name())
     }
 
     // A bank file's lines tie to its own controls, so one cannot be set aside to read past it.
@@ -240,6 +237,7 @@ const COLUMNS: csv::Columns<'static> = csv::Columns {
     currency: csv::CURRENCY,
     source: "check",
     positive_is_money_in: false,
+    charges: None,
     identity: None,
     held: None,
     headerless: false,
@@ -618,7 +616,10 @@ mod tests {
                     2026-11-04,Parkway Garage,-6.00,extra\n\
                     2026-11-05,Quillfern Fonts,-2.00\n";
         let checked = file(text.as_bytes(), Some(Kind::BankCsv), date!(2026 - 12 - 02));
-        assert_eq!(checked["closest"]["command"], "quarter import csv");
+        assert_eq!(
+            checked["closest"]["command"],
+            "quarter-ingest read --as csv"
+        );
         let problems = checked["problems"].as_array().unwrap();
         assert_eq!(problems.len(), 2, "{checked}");
         assert_eq!(problems[0]["lines"], json!([3, 5]));
@@ -642,18 +643,18 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|r| r["command"] == "quarter import csv" && r["records"] == 1),
+                .any(|r| r["command"] == "quarter-ingest read --as csv" && r["records"] == 1),
             "{clean}"
         );
         assert_eq!(clean["problems"], json!([]));
     }
 
     #[test]
-    fn every_kind_has_one_name_and_its_import_command() {
+    fn every_kind_has_one_name_and_its_read_command() {
         assert_eq!(Kind::ALL.map(Kind::name), NAMES);
         for kind in Kind::ALL {
             assert_eq!(Kind::named(kind.name()), Some(kind));
-            assert!(kind.command().starts_with("quarter import"));
+            assert!(kind.command().starts_with("quarter-ingest read --as"));
         }
     }
 }

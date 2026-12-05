@@ -26,6 +26,7 @@ const COLUMNS: Columns<'static> = Columns {
     currency: csv::CURRENCY,
     source: "file",
     positive_is_money_in: false,
+    charges: None,
     identity: None,
     held: None,
     headerless: false,
@@ -36,13 +37,18 @@ pub fn kind_of(bytes: &[u8], given: Option<Kind>, today: Date) -> Result<Kind, S
     if let Some(kind) = given {
         return Ok(kind);
     }
-    Kind::ALL
-        .into_iter()
-        .find(|k| k.read(bytes, today).is_ok())
-        .ok_or_else(|| {
-            "no reader reads this file whole; run `quarter-ingest check` to see every problem"
-                .into()
-        })
+    if let Some(kind) = Kind::ALL.into_iter().find(|k| k.read(bytes, today).is_ok()) {
+        return Ok(kind);
+    }
+    // No reader read the file whole. When reading it as a bank CSV fails on the dates (an ambiguous month-first vs
+    // day-first column, or a column no format reads), that reason names the column, a line and the --date-format
+    // fix, which is far more useful than a generic miss, so surface it instead.
+    if let Err(Error::Csv(why)) = csv::read(bytes, &COLUMNS)
+        && why.contains("--date-format")
+    {
+        return Err(format!("read as a bank CSV, this file is refused: {why}"));
+    }
+    Err("no reader reads this file whole; run `quarter-ingest check` to see every problem".into())
 }
 
 // What a person says about a bank CSV: the format of its dates and the columns to read, each left out to let the
@@ -81,6 +87,13 @@ pub struct CsvArgs {
     /// A bank CSV's currency where no column names one, a 3-letter ISO 4217 code [default: USD]
     #[arg(long, value_name = "CODE")]
     pub currency: Option<String>,
+    /// Read a single amount column so a positive amount is a charge, money out (for a card export that writes
+    /// charges positive and carries no debit/credit or Type column)
+    #[arg(long, conflicts_with = "charges_negative")]
+    pub charges_positive: bool,
+    /// Read a single amount column so a positive amount is money in, as written
+    #[arg(long)]
+    pub charges_negative: bool,
 }
 
 impl CsvArgs {
@@ -99,6 +112,8 @@ impl CsvArgs {
         ]
         .iter()
         .any(|v| v.is_some())
+            || self.charges_positive
+            || self.charges_negative
     }
 }
 
@@ -126,6 +141,54 @@ fn rows_only(lines: Vec<readers::csv::Line>) -> Read {
             .collect(),
         statements: Vec::new(),
     }
+}
+
+// A bank CSV read with the columns and direction the caller named, each line carrying its deduced date format and
+// running balance where the file gives them.
+fn read_bank_csv(bytes: &[u8], given: &CsvArgs) -> Result<Read, Error> {
+    let currency = given.currency.as_deref().map(str::to_ascii_uppercase);
+    let columns = Columns {
+        date: given.date.as_deref(),
+        description: given.description.as_deref(),
+        amount: given.amount.as_deref(),
+        credit: given.credit.as_deref(),
+        debit: given.debit.as_deref(),
+        id: given.id.as_deref(),
+        balance: given.balance.as_deref(),
+        currency_column: given.currency_column.as_deref(),
+        date_format: given.date_format.as_deref().unwrap_or(csv::DATE_FORMAT),
+        date_format_given: given.date_format.is_some(),
+        currency: currency.as_deref().unwrap_or(csv::CURRENCY),
+        charges: if given.charges_positive {
+            Some(true)
+        } else if given.charges_negative {
+            Some(false)
+        } else {
+            None
+        },
+        ..COLUMNS
+    };
+    let s = csv::read(bytes, &columns)?;
+    let balances: std::collections::HashMap<usize, i64> = s.balances.iter().copied().collect();
+    let read_as = s.date_format;
+    let lines = s
+        .lines
+        .into_iter()
+        .map(|l| {
+            let mut v = json!({"line": l.at, "record": l.record});
+            if let Some(f) = &read_as {
+                v["date_format"] = f.clone().into();
+            }
+            if let Some(b) = balances.get(&l.at) {
+                v["balance_minor"] = (*b).into();
+            }
+            v
+        })
+        .collect();
+    Ok(Read {
+        lines,
+        statements: Vec::new(),
+    })
 }
 
 pub fn read_file(
@@ -157,45 +220,7 @@ pub fn read_file(
                 .collect();
             return Ok(Read { lines, statements });
         }
-        Kind::BankCsv => {
-            let currency = given.currency.as_deref().map(str::to_ascii_uppercase);
-            let columns = Columns {
-                date: given.date.as_deref(),
-                description: given.description.as_deref(),
-                amount: given.amount.as_deref(),
-                credit: given.credit.as_deref(),
-                debit: given.debit.as_deref(),
-                id: given.id.as_deref(),
-                balance: given.balance.as_deref(),
-                currency_column: given.currency_column.as_deref(),
-                date_format: given.date_format.as_deref().unwrap_or(csv::DATE_FORMAT),
-                date_format_given: given.date_format.is_some(),
-                currency: currency.as_deref().unwrap_or(csv::CURRENCY),
-                ..COLUMNS
-            };
-            let s = csv::read(bytes, &columns)?;
-            let balances: std::collections::HashMap<usize, i64> =
-                s.balances.iter().copied().collect();
-            let read_as = s.date_format;
-            let lines = s
-                .lines
-                .into_iter()
-                .map(|l| {
-                    let mut v = json!({"line": l.at, "record": l.record});
-                    if let Some(f) = &read_as {
-                        v["date_format"] = f.clone().into();
-                    }
-                    if let Some(b) = balances.get(&l.at) {
-                        v["balance_minor"] = (*b).into();
-                    }
-                    v
-                })
-                .collect();
-            return Ok(Read {
-                lines,
-                statements: Vec::new(),
-            });
-        }
+        Kind::BankCsv => return read_bank_csv(bytes, given),
         Kind::Stripe => processor::read(bytes, today, &processor::Zone::named(None)?)?.lines,
         Kind::Export(export) => {
             seller::read(export, bytes, today, &processor::Zone::named(None)?)?.lines
@@ -472,6 +497,19 @@ mod tests {
     #[test]
     fn a_non_ascii_local_part_is_left_alone() {
         assert_eq!(masked_str("jos\u{e9}@example.com"), "jos\u{e9}@example.com");
+    }
+
+    #[test]
+    fn an_ambiguous_date_csv_is_refused_with_the_column_line_and_date_format_remedy() {
+        // Every date reads as either month-first or day-first (no day over 12), so the column is ambiguous. The
+        // auto-detect refusal must name the column, the line, and the --date-format fix, not just a generic miss.
+        let text = b"Date,Description,Amount\n03/04/2026,RENT,-1000.00\n05/06/2026,GYM,-20.00\n";
+        let day = Date::from_calendar_date(2026, time::Month::December, 2).unwrap();
+        let e = kind_of(text, None, day).unwrap_err();
+        assert!(e.contains("column \"Date\""), "{e}");
+        assert!(e.contains("from line 2"), "{e}");
+        assert!(e.contains("--date-format"), "{e}");
+        assert!(!e.contains("no reader reads this file whole"), "{e}");
     }
 
     #[test]

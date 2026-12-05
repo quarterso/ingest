@@ -281,7 +281,7 @@ pub(super) fn payouts(bytes: &[u8], today: Date, zone: &Zone) -> Result<Read, Er
     let mut book = Book::new(PAYOUTS);
     book.not_proved.push(gap(
         "each charge, refund and fee, which Shopify's payouts export only totals per payout",
-        "the payout transactions export, read with quarter import shopify-payout-transactions",
+        "the payout transactions export, read with `quarter-ingest read --as shopify-payout-transactions`",
     ));
     let mut ids: HashMap<String, usize> = HashMap::new();
     for (line, row) in rows {
