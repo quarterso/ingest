@@ -4,6 +4,10 @@ All notable changes to Quarter Ingest are recorded here. The format follows [Kee
 
 ## [Unreleased]
 
+## 0.3.2 (2026-12-04)
+
+The first release from this repository.
+
 ### Added
 
 - **`quarter-ingest check` names a format it has no reader for, instead of blaming the closest reader.** A file no reader reads whole, but which plainly is an MT940 statement, a camt.052 or camt.054 message, a pain.001, pain.002 or pain.008 file, a QuickBooks IIF or Quicken QIF export, a SAP MultiCash export or a BRS statement, is now refused with "this looks like ...; Quarter Ingest has no ... reader yet", and `check` gives `"detected"` beside `reads_as`. Before, most of these were refused with an unrelated reader's complaint, such as a PayPal download missing its Date column. Files a reader reads are unchanged, and a file with no known signature keeps the old message. On the public sample files, 97 refusals now name their format (IIF 40, camt.054 21, MT940 17, camt.052 10, QIF 5, pain.001 4).
@@ -20,6 +24,7 @@ All notable changes to Quarter Ingest are recorded here. The format follows [Kee
 - `SECURITY.md`, `CONTRIBUTING.md`, `NOTICE` and `docs/threat-model.md` are cut to the ingest tool; the receipt, verifier and plugin parts moved with their repositories.
 
 The reader, contract and masking behaviour is unchanged from the split point.
+- Dependencies: `jsonschema` 0.64 (from 0.60) for the `schema` crate's tests only (a dev-dependency; the binary does not use it); ruff 0.17.6 for the Python client's lint.
 
 ## Before the split
 
