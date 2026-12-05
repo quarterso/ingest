@@ -86,6 +86,20 @@ pub fn detect(bytes: &[u8]) -> Option<Format> {
     }
 }
 
+// The version digits of a camt report that is not camt.053, e.g. "052" for a camt.052.001.08
+// document. ISO 20022 names its type in the Document namespace, so the version is read from there.
+fn unsupported_camt(bytes: &[u8]) -> Option<String> {
+    let head = &bytes[..bytes.len().min(4096)];
+    let head = String::from_utf8_lossy(head);
+    let text = head.trim_start_matches('\u{feff}').trim_start();
+    if !text.starts_with('<') {
+        return None;
+    }
+    let after = text.split("camt.").nth(1)?;
+    let version: String = after.chars().take_while(char::is_ascii_digit).collect();
+    (version.len() == 3 && version != "053").then_some(version)
+}
+
 pub fn read(bytes: &[u8], fingerprints: &Fingerprints) -> Result<File, Error> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(refuse(
@@ -93,12 +107,22 @@ pub fn read(bytes: &[u8], fingerprints: &Fingerprints) -> Result<File, Error> {
             &format!("it is over {} MB; split it", MAX_FILE_BYTES >> 20),
         ));
     }
-    let format = detect(bytes).ok_or_else(|| {
-        refuse(
+    // A camt report that is not camt.053 (camt.052, camt.054, ...) is ISO 20022 XML this reader does
+    // not read: name the version rather than report the generic "not a bank file" fallback.
+    let Some(format) = detect(bytes) else {
+        if let Some(version) = unsupported_camt(bytes) {
+            return Err(refuse(
+                "bank",
+                &format!(
+                    "it is a camt.{version} report (ISO 20022); Quarter Ingest reads camt.053 bank statements, not camt.{version}, so export it as CSV (UTF-8) and read it with `quarter-ingest read --as csv FILE`"
+                ),
+            ));
+        }
+        return Err(refuse(
             "bank",
             "it is not OFX, BAI2, camt.053 or NACHA; read a CSV statement with `quarter-ingest read --as csv FILE`",
-        )
-    })?;
+        ));
+    };
     let mut out = Out::new(format, fingerprints);
     let text = match std::str::from_utf8(bytes) {
         Ok(text) => std::borrow::Cow::Borrowed(text),
