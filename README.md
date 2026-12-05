@@ -2,6 +2,14 @@
 
 Read your finance export files on your own machine, and serve a folder of them to an AI assistant over MCP. One binary, no network, nothing stored. It tells you what a file is, reads it into typed records, and lists every problem at once.
 
+## Install
+
+```sh
+brew install quarterso/tap/quarter-ingest
+```
+
+Homebrew on macOS (Apple silicon or Intel) or Linux x86_64. The formula downloads this repository's release archive and checks its SHA-256. Or download the archive for your system from the [latest release](https://github.com/quarterso/ingest/releases/latest) and verify it (below), or build from source with `cargo build --locked`.
+
 ## Run it in 60 seconds
 
 Build the binary and run the example. It takes the sample BAI2 statement in `fixtures/bankfiles/operating.bai` through `check`, `read` and `clean`.
@@ -17,10 +25,10 @@ Expected output:
 ingest: ok (4 records; output in /tmp/tmp.XXXXXX)
 ```
 
-Once a release is published, you can skip the build: download `quarter-ingest` for your platform, then run the same example against it.
+With `quarter-ingest` installed, skip the build and run the same example against it:
 
 ```sh
-QUARTER_INGEST_BIN=./quarter-ingest sh examples/ingest/run.sh
+QUARTER_INGEST_BIN="$(command -v quarter-ingest)" sh examples/ingest/run.sh
 ```
 
 ## Your own files
