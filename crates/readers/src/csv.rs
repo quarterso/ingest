@@ -358,7 +358,7 @@ fn loose_indicator(
     header: &[String],
     rows: &[(usize, Vec<String>)],
     c: &Columns,
-) -> Result<Option<usize>, Error> {
+) -> Result<Option<(usize, bool)>, Error> {
     if c.charges.is_some() {
         return Ok(None);
     }
@@ -379,7 +379,7 @@ fn loose_indicator(
             .is_some_and(|v| charge_side(v).is_some())
     });
     if all {
-        Ok(Some(i))
+        Ok(Some((i, charge_col)))
     } else if charge_col {
         Err(refuse(format!(
             "the \"{}\" column names each line's direction with words like Sale and Return, but one value is \
@@ -411,10 +411,14 @@ pub fn read(bytes: &[u8], c: &Columns) -> Result<Statement, Error> {
     }
     let (rows, head, mut map, separator) =
         separated(text.strip_prefix('\u{feff}').unwrap_or(text), c)?;
+    // Whether the indicator column names each line's direction with card transaction-type words, so a blank cell in
+    // it leaves that line's direction unknown rather than defaulting to the amount's own sign.
+    let mut indicator_charge = false;
     if map.indicator.is_none()
-        && let Some(i) = loose_indicator(&rows[head].1, &rows[head + 1..], c)?
+        && let Some((i, charge)) = loose_indicator(&rows[head].1, &rows[head + 1..], c)?
     {
         map.indicator = Some(i);
+        indicator_charge = charge;
     }
     let (date_format, deduced) = read_dates_as(c, &rows[head + 1..], &rows[head].1, map.date)?;
     let mut reader = Reader {
@@ -427,6 +431,7 @@ pub fn read(bytes: &[u8], c: &Columns) -> Result<Statement, Error> {
         currency: c.currency.to_ascii_uppercase(),
         filled: filled(&rows[head].1),
         keyed: keyed(&rows[head].1, &map, c.identity, c.held),
+        indicator_charge,
         map,
         hashes: HashMap::new(),
         ids: HashMap::new(),
@@ -732,6 +737,8 @@ struct Reader<'a> {
     filled: usize,
     // Each column's part in a line: its identity, an edit a person made, or neither, as a running balance.
     keyed: Vec<Part>,
+    // The indicator column names each line's direction with card transaction-type words (Sale, Return…).
+    indicator_charge: bool,
     hashes: HashMap<String, usize>,
     ids: HashMap<String, usize>,
     balances: Vec<(Date, i64, Option<i64>)>,
@@ -1171,6 +1178,20 @@ impl Reader<'_> {
         };
         let said = Self::cell(row, i);
         if said.is_empty() {
+            // A blank cell in a charge-type direction column leaves this line's direction unknown. The lane's
+            // contract is never to guess: refuse and let the caller state the convention, rather than fall back to
+            // the amount's own sign (which is money in for a charge written positive).
+            if self.indicator_charge {
+                return Err(at(
+                    line,
+                    &format!(
+                        "the \"{}\" column, which names each line's direction, is blank here, so the direction \
+                         cannot be told; read it with --charges-positive if positive amounts are charges (money \
+                         out), or --charges-negative if they are money in",
+                        self.column(i)
+                    ),
+                ));
+            }
             return Ok(amount);
         }
         let side_ = direction(said).ok_or_else(|| {

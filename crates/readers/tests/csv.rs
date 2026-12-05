@@ -1877,3 +1877,29 @@ fn the_charges_negative_flag_reads_a_card_header_as_written() {
     assert_eq!(amounts(&s), [6299]);
     assert!(s.card_spend.is_none());
 }
+
+// A blank cell in an active charge-type Type column leaves that line's direction unknown. In a charges-positive
+// export the raw amount is money in, so passing it through would be a silent wrong direction: refuse instead, and
+// read it correctly once --charges-positive states the convention.
+#[test]
+fn a_blank_type_cell_in_a_charges_positive_file_is_refused_until_a_flag_is_given() {
+    let text = "Transaction Date,Post Date,Description,Category,Type,Amount\n\
+                01/02/2026,01/03/2026,MEALKIT WEEKLY,Shopping,Sale,62.99\n\
+                01/08/2026,01/09/2026,UNLABELLED CHARGE,Shopping,,40.00\n\
+                01/15/2026,01/16/2026,MEALKIT REFUND,Shopping,Return,-62.99\n";
+    let e = refused(text, &us(), "cannot be told");
+    assert!(e.contains("\"Type\" column"), "{e}");
+    assert!(e.contains("line 3"), "{e}");
+    assert!(
+        e.contains("--charges-positive") && e.contains("--charges-negative"),
+        "{e}"
+    );
+    // With the flag, every positive amount is a charge (money out), the blank-Type row included.
+    let c = Columns {
+        charges: Some(true),
+        ..us()
+    };
+    let s = read(text.as_bytes(), &c).unwrap();
+    assert_eq!(amounts(&s), [-6299, -4000, 6299]);
+    assert!(s.card_spend.is_some());
+}
