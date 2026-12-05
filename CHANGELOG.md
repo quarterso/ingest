@@ -4,6 +4,8 @@ All notable changes to Quarter Ingest are recorded here. The format follows [Kee
 
 ## [Unreleased]
 
+## 0.3.3 (2026-12-04)
+
 ### Added
 
 - **More CSV header profiles for card-issuer and bank exports**, rebuilt from public issuer and bank descriptions, each with its own made-up test file under `crates/readers/tests/csv/`. Quarter stores money in as positive and money out as negative, and each profile normalises to that convention:
