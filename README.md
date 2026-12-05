@@ -41,7 +41,7 @@ Where each export comes from:
 - **PayPal**: Reports -> Activity download, or the settlement report.
 - **QuickBooks / Xero books**: the general ledger, journal, trial balance or account list export.
 
-`--as KIND` forces a reader; without it, the first reader that reads the whole file wins. `KIND` is one of: `bank-file`, `stripe`, `paypal-activity`, `shopify-payout-transactions`, `shopify-payouts`, `adyen-settlement-details`, `amazon-settlement`, `paypal-settlement`, `books`, `vendors`, `csv`.
+`--as KIND` forces a reader; without it, the first reader that reads the whole file wins. `KIND` is one of: `bank-file`, `stripe`, `paypal-activity`, `shopify-payout-transactions`, `shopify-payouts`, `adyen-settlement-details`, `amazon-settlement`, `paypal-settlement`, `books`, `vendors`, `csv`, `stripe-events` (a processor's event export, one JSON event per line) and `events-log` (an app's processed-event log).
 
 ## What it answers, and what it refuses
 
