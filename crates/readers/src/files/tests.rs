@@ -80,7 +80,7 @@ fn each_format_is_detected_and_csv_is_not() {
         None
     );
     let e = refused("Date,Description,Amount\n09/18/2026,x,1.00\n");
-    assert!(e.contains("quarter import csv"), "{e}");
+    assert!(e.contains("quarter-ingest read --as csv"), "{e}");
 }
 
 #[test]

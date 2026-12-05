@@ -10,7 +10,7 @@ Sample counts were measured on 2026-12-01 against an earlier build of these read
 | bank-file | BAI2 | Sample (23), ours | 4 of 23 read |
 | bank-file | camt.053 | Sample (19 run), ours | 7 of 19 read |
 | bank-file | NACHA ACH | Sample (48, one per SEC code), ours | 30 of 48 read, 4 more with rows skipped |
-| csv | Bank statement CSVs | Sample (20 run); common US bank layouts rebuilt from public descriptions | 4 of 20 samples read; our rebuilt layouts read |
+| csv | Bank statement CSVs and card-issuer exports | Sample (20 run on the 2026-12-01 build); common US bank and card-issuer layouts rebuilt from public descriptions | 4 of 20 samples read on the 2026-12-01 build; card-issuer and bank profiles added since (Apple Card, card exports naming a "Card No." column, statements whose date header is "Trans. Date", and split "Deposit Amount"/"Withdrawal Amount" columns), each with its own test file; the 20-sample count must be rerun on this build |
 | stripe | Balance change from activity, itemized payout reconciliation | Doc, 1 sample, ours | Our files and the sample read; no Stripe-made file tested |
 | shopify-payouts | Shopify Payments payouts | Doc, 3 samples | Reader exists; sample results not recorded |
 | shopify-payout-transactions | Shopify Payments payout transactions | Doc, ours | Ours read |

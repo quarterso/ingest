@@ -96,7 +96,7 @@ pub fn read(bytes: &[u8], fingerprints: &Fingerprints) -> Result<File, Error> {
     let format = detect(bytes).ok_or_else(|| {
         refuse(
             "bank",
-            "it is not OFX, BAI2, camt.053 or NACHA; read a CSV statement with `quarter import csv`",
+            "it is not OFX, BAI2, camt.053 or NACHA; read a CSV statement with `quarter-ingest read --as csv FILE`",
         )
     })?;
     let mut out = Out::new(format, fingerprints);

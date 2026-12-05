@@ -44,6 +44,9 @@ const DATES: &[&str] = &[
     "transaction date",
     "value date",
     "date (utc)",
+    // Discover and some credit-union card exports abbreviate the transaction date; the dot is part of the header.
+    "trans date",
+    "trans. date",
 ];
 const DESCRIPTIONS: &[&str] = &[
     "description",
@@ -62,7 +65,8 @@ const DESCRIPTIONS: &[&str] = &[
 ];
 // A column naming the party beside the description, which keeps the line's text, as a payout id in a memo.
 const PARTIES: &[&str] = &["name", "payee name"];
-const AMOUNTS: &[&str] = &["amount", "transaction amount"];
+// Apple Card writes the signed amount in a currency-suffixed column, "Amount (USD)".
+const AMOUNTS: &[&str] = &["amount", "transaction amount", "amount (usd)"];
 const CREDITS: &[&str] = &[
     "credit",
     "credits",
@@ -74,6 +78,9 @@ const CREDITS: &[&str] = &[
     // A bank that writes the side in the header, as "Deposit (+)".
     "deposit (+)",
     "deposits (+)",
+    // Some US bank and credit-union exports suffix the side with "amount".
+    "deposit amount",
+    "credit (+)",
 ];
 const DEBITS: &[&str] = &[
     "debit",
@@ -85,6 +92,9 @@ const DEBITS: &[&str] = &[
     "paid out",
     "withdrawal (-)",
     "withdrawals (-)",
+    // Paired with "Deposit Amount" above.
+    "withdrawal amount",
+    "debit (-)",
 ];
 const BALANCES: &[&str] = &[
     "balance",
@@ -190,6 +200,9 @@ const SPEND: &[&str] = &[
     "card holder",
     "cardholder",
     "card number",
+    // Capital One and some issuer card exports name the card column "Card No.".
+    "card no.",
+    "card no",
 ];
 const WEEKDAYS: [&str; 7] = [
     "monday",
@@ -257,6 +270,10 @@ pub struct Columns<'a> {
     pub source: &'a str,
     // A card or spend export's positive amounts are money in, as written.
     pub positive_is_money_in: bool,
+    // The direction a single signed amount column is read in, when the caller states it: Some(true) for
+    // --charges-positive (a positive amount is a charge, money out), Some(false) for --charges-negative (a positive
+    // amount is money in). None lets the reader infer it from a Type column or a card/spend header profile.
+    pub charges: Option<bool>,
     // The columns a line's id is made from beside those read; None leaves out only the columns a person edits.
     pub identity: Option<&'a [&'a str]>,
     // The mapping the source was first read by, whose columns win where the file has them.
@@ -333,6 +350,48 @@ pub(crate) fn refuse(text: impl Into<String>) -> Error {
     Error::Csv(text.into())
 }
 
+// A Type or Transaction column names each line's direction when every value is a debit/credit marker or a card
+// transaction-type word (Sale, Return…): its column index, or None when no such column reads whole. When the caller
+// states the direction with --charges-*, that wins and the column is left alone. A column that names a charge but
+// also holds a word that is neither a charge nor a refund is refused, not guessed.
+fn loose_indicator(
+    header: &[String],
+    rows: &[(usize, Vec<String>)],
+    c: &Columns,
+) -> Result<Option<(usize, bool)>, Error> {
+    if c.charges.is_some() {
+        return Ok(None);
+    }
+    let Some(i) = header
+        .iter()
+        .position(|h| LOOSE_INDICATORS.contains(&h.trim().to_lowercase().as_str()))
+    else {
+        return Ok(None);
+    };
+    let all = rows.iter().all(|(_, row)| {
+        row.get(i)
+            .map(|v| v.trim())
+            .is_none_or(|v| v.is_empty() || direction(v).is_some())
+    });
+    let charge_col = rows.iter().any(|(_, row)| {
+        row.get(i)
+            .map(|v| v.trim())
+            .is_some_and(|v| charge_side(v).is_some())
+    });
+    if all {
+        Ok(Some((i, charge_col)))
+    } else if charge_col {
+        Err(refuse(format!(
+            "the \"{}\" column names each line's direction with words like Sale and Return, but one value is \
+             neither a charge nor a refund Quarter knows; read it with --charges-positive if positive amounts \
+             are charges (money out), or --charges-negative if they are money in",
+            header[i].trim()
+        )))
+    } else {
+        Ok(None)
+    }
+}
+
 pub(crate) fn at(line: usize, why: &str) -> Error {
     refuse(format!("line {line}: {why}"))
 }
@@ -352,20 +411,14 @@ pub fn read(bytes: &[u8], c: &Columns) -> Result<Statement, Error> {
     }
     let (rows, head, mut map, separator) =
         separated(text.strip_prefix('\u{feff}').unwrap_or(text), c)?;
+    // Whether the indicator column names each line's direction with card transaction-type words, so a blank cell in
+    // it leaves that line's direction unknown rather than defaulting to the amount's own sign.
+    let mut indicator_charge = false;
     if map.indicator.is_none()
-        && let Some(i) = rows[head]
-            .1
-            .iter()
-            .position(|h| LOOSE_INDICATORS.contains(&h.trim().to_lowercase().as_str()))
+        && let Some((i, charge)) = loose_indicator(&rows[head].1, &rows[head + 1..], c)?
     {
-        let worded = |row: &Vec<String>| {
-            row.get(i)
-                .is_none_or(|v| v.trim().is_empty() || side(v).is_some())
-        };
-        map.indicator = rows[head + 1..]
-            .iter()
-            .all(|(_, row)| worded(row))
-            .then_some(i);
+        map.indicator = Some(i);
+        indicator_charge = charge;
     }
     let (date_format, deduced) = read_dates_as(c, &rows[head + 1..], &rows[head].1, map.date)?;
     let mut reader = Reader {
@@ -378,6 +431,7 @@ pub fn read(bytes: &[u8], c: &Columns) -> Result<Statement, Error> {
         currency: c.currency.to_ascii_uppercase(),
         filled: filled(&rows[head].1),
         keyed: keyed(&rows[head].1, &map, c.identity, c.held),
+        indicator_charge,
         map,
         hashes: HashMap::new(),
         ids: HashMap::new(),
@@ -442,11 +496,13 @@ fn read_dates_as<'f>(
     header: &[String],
     at: usize,
 ) -> Result<(&'f str, bool), Error> {
-    let cells: Vec<&str> = rows
+    let dated: Vec<(usize, &str)> = rows
         .iter()
-        .filter_map(|(_, row)| row.get(at).map(|d| d.trim()))
-        .filter(|d| !d.is_empty() && d.starts_with(|ch: char| ch.is_ascii_digit()))
+        .filter_map(|(line, row)| row.get(at).map(|d| (*line, d.trim())))
+        .filter(|(_, d)| !d.is_empty() && d.starts_with(|ch: char| ch.is_ascii_digit()))
         .collect();
+    let cells: Vec<&str> = dated.iter().map(|(_, d)| *d).collect();
+    let first_line = dated.first().map_or(0, |(line, _)| *line);
     let reads = |f: &str| cells.iter().all(|d| date(d, f).is_some());
     // Mercury writes its Date (UTC) column month first with dashes; a format given that reads the cells still wins.
     if header[at].trim().eq_ignore_ascii_case("date (utc)")
@@ -458,16 +514,18 @@ fn read_dates_as<'f>(
     if c.date_format_given || reads(c.date_format) {
         return Ok((c.date_format, false));
     }
-    Ok(match deduce(&cells, &crate::mask(header[at].trim()))? {
-        Some(f) => (f, true),
-        None => (c.date_format, false),
-    })
+    Ok(
+        match deduce(&cells, &crate::mask(header[at].trim()), first_line)? {
+            Some(f) => (f, true),
+            None => (c.date_format, false),
+        },
+    )
 }
 
 // The one date format every date cell reads in, where the formats that read them all give the same days. None
 // when no format reads them all; a refusal when two read them all as different days (month first and day first
 // on 03/04/2026), or when the cells are written in more than one way, so nothing is guessed.
-fn deduce(cells: &[&str], column: &str) -> Result<Option<&'static str>, Error> {
+fn deduce(cells: &[&str], column: &str, line: usize) -> Result<Option<&'static str>, Error> {
     let Some(first_cell) = cells.first() else {
         return Ok(None);
     };
@@ -483,8 +541,9 @@ fn deduce(cells: &[&str], column: &str) -> Result<Option<&'static str>, Error> {
             .all(|d| FORMATS.iter().any(|f| date(d, f).is_some())) =>
         {
             Err(refuse(format!(
-                "the dates in column \"{column}\" are not written one way: each reads in some date format, \
-                 but no one format reads them all, as when month first and day first are mixed; fix the cells"
+                "the dates in column \"{column}\" (from line {line}) are not written one way: each reads in some \
+                 date format, but no one format reads them all, as when month first and day first are mixed; fix \
+                 the cells, or read it with --date-format once they are written one way"
             )))
         }
         [] => Ok(None),
@@ -492,9 +551,10 @@ fn deduce(cells: &[&str], column: &str) -> Result<Option<&'static str>, Error> {
         [first, rest @ ..] => {
             let other = rest.iter().find(|f| !same(first, f)).unwrap_or(first);
             Err(refuse(format!(
-                "the dates in column \"{column}\" are written {}, which --date-format {first} and --date-format \
-                 {other} both read as different days, and no date shows whether the day or the month comes \
-                 first; give the one the bank writes with --date-format",
+                "the dates in column \"{column}\" (from line {line}) are written {}, which --date-format {first} \
+                 and --date-format {other} both read as different days, and no date shows whether the day or the \
+                 month comes first; give the one the bank writes with --date-format (such as --date-format {first} \
+                 for month first), or change the export's date setting",
                 shape(first_cell)
             )))
         }
@@ -546,8 +606,8 @@ fn separated(text: &str, c: &Columns) -> Result<Separated, Error> {
             let heads: Vec<String> = row.iter().map(|h| h.trim().to_lowercase()).collect();
             if let Some(name) = crate::files::processor::other(&heads) {
                 return Err(refuse(format!(
-                    "its header is a {name} export, not a bank statement; read it with its own quarter import \
-                     command, and import the bank statement its payouts reach as well"
+                    "its header is a {name} export, not a bank statement; read it with its own \
+                     `quarter-ingest read --as` command, and read the bank statement its payouts reach as well"
                 )));
             }
             match resolve(row, c)? {
@@ -677,6 +737,8 @@ struct Reader<'a> {
     filled: usize,
     // Each column's part in a line: its identity, an edit a person made, or neither, as a running balance.
     keyed: Vec<Part>,
+    // The indicator column names each line's direction with card transaction-type words (Sale, Return…).
+    indicator_charge: bool,
     hashes: HashMap<String, usize>,
     ids: HashMap<String, usize>,
     balances: Vec<(Date, i64, Option<i64>)>,
@@ -796,6 +858,14 @@ impl Reader<'_> {
         let Amount::Signed(column) = self.map.amount else {
             return Ok(None);
         };
+        // A Type column already named each line's direction, or the caller said positive amounts are money in: read
+        // the signed column as it stands, never flipped.
+        if self.map.indicator.is_some()
+            || self.c.positive_is_money_in
+            || self.c.charges == Some(false)
+        {
+            return Ok(None);
+        }
         let signs = |above: bool| {
             lines
                 .iter()
@@ -812,9 +882,14 @@ impl Reader<'_> {
                 .iter()
                 .position(|h| list.contains(&h.trim().to_lowercase().as_str()))
         };
-        let shape = named(SPEND).filter(|_| {
-            named(BALANCES).is_none() && charges > refunds && !self.c.positive_is_money_in
-        });
+        // --charges-positive forces the flip; otherwise a card or spend header with no balance column and more
+        // charges than refunds is read as money out.
+        let forced = self.c.charges == Some(true);
+        let shape = if forced {
+            Some(self.map.description)
+        } else {
+            named(SPEND).filter(|_| named(BALANCES).is_none() && charges > refunds)
+        };
         let Some(shape) = shape else {
             return Ok(None);
         };
@@ -833,16 +908,25 @@ impl Reader<'_> {
                 .ok_or_else(|| at(l.at, "the amounts overflow"))?;
             named += usize::from(l.record["counterparty"].is_object());
         }
-        let why = format!(
-            "{charges} of {} amounts in column \"{}\" are positive and the header has a \"{}\" column and no \
-             balance column, as a card or spend export does, so a positive amount is a charge, money out, and a \
-             negative one a refund or payment, money in, with column \"{}\" as the party; give \
-             --positive-is-money-in if positive amounts are money in",
-            lines.len(),
-            self.column(column),
-            self.column(shape),
-            self.column(self.map.description)
-        );
+        let why = if forced {
+            format!(
+                "--charges-positive was given, so each positive amount in column \"{}\" is a charge, money out, and \
+                 each negative one a refund or payment, money in, with column \"{}\" as the party",
+                self.column(column),
+                self.column(self.map.description)
+            )
+        } else {
+            format!(
+                "{charges} of {} amounts in column \"{}\" are positive and the header has a \"{}\" column and no \
+                 balance column, as a card or spend export does, so a positive amount is a charge, money out, and a \
+                 negative one a refund or payment, money in, with column \"{}\" as the party; read it with \
+                 --charges-negative if positive amounts are money in",
+                lines.len(),
+                self.column(column),
+                self.column(shape),
+                self.column(self.map.description)
+            )
+        };
         Ok(Some(
             json!({"why": why, "lines": lines.len(), "named": named, "refunds": refunds, "amount_minor_by_currency": by}),
         ))
@@ -1094,9 +1178,23 @@ impl Reader<'_> {
         };
         let said = Self::cell(row, i);
         if said.is_empty() {
+            // A blank cell in a charge-type direction column leaves this line's direction unknown. The lane's
+            // contract is never to guess: refuse and let the caller state the convention, rather than fall back to
+            // the amount's own sign (which is money in for a charge written positive).
+            if self.indicator_charge {
+                return Err(at(
+                    line,
+                    &format!(
+                        "the \"{}\" column, which names each line's direction, is blank here, so the direction \
+                         cannot be told; read it with --charges-positive if positive amounts are charges (money \
+                         out), or --charges-negative if they are money in",
+                        self.column(i)
+                    ),
+                ));
+            }
             return Ok(amount);
         }
-        let side_ = side(said).ok_or_else(|| {
+        let side_ = direction(said).ok_or_else(|| {
             at(
                 line,
                 &format!(
@@ -1107,6 +1205,17 @@ impl Reader<'_> {
             )
         })?;
         let split = matches!(self.map.amount, Amount::Split(..));
+        // A card transaction-type word (Sale, Return) names the direction, and the amount is its magnitude: a
+        // refund an issuer writes negative is read money in, not as a sign that contradicts the word.
+        if !split && charge_side(said).is_some() {
+            return amount
+                .map(|a| {
+                    a.checked_abs()
+                        .and_then(|m| m.checked_mul(side_))
+                        .ok_or_else(|| at(line, "the amount overflows"))
+                })
+                .transpose();
+        }
         match amount {
             Some(a) if split && a != 0 && a.signum() != side_ => {
                 Err(self.disagrees_column(line, i))
@@ -1558,6 +1667,23 @@ fn side(word: &str) -> Option<i64> {
         "debit" | "dr" | "db" | "d" => Some(-1),
         _ => None,
     }
+}
+
+// The direction a card writes in a Type column: a charge or sale is money out (-1), a return or refund money in
+// (+1). These words name the line's own direction, unlike a bare "payment" or "deposit", which a bank uses for a
+// channel and which say nothing reliable about the side, so they are left out.
+fn charge_side(word: &str) -> Option<i64> {
+    match word.trim().to_lowercase().as_str() {
+        "sale" | "purchase" | "charge" => Some(-1),
+        "return" | "refund" => Some(1),
+        _ => None,
+    }
+}
+
+// The direction a Type or Transaction column names, from either a debit/credit marker or a card transaction-type
+// word.
+fn direction(word: &str) -> Option<i64> {
+    side(word).or_else(|| charge_side(word))
 }
 
 // A DR or CR written before or after the number, and the number without it.

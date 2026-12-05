@@ -328,8 +328,8 @@ struct Txn<'a> {
     payout: Option<&'a str>,
 }
 
-const OTHER: &str = "it is another processor's export, which Quarter reads with its own import command, \
-     such as quarter import paypal-activity, and never as a Stripe report; the Stripe files read";
+const OTHER: &str = "it is another processor's export, which Quarter reads with its own command, \
+     such as `quarter-ingest read --as paypal-activity`, and never as a Stripe report; the Stripe files read";
 
 // Another processor's export, known by the columns its publisher documents, lower case.
 pub fn other(heads: &[String]) -> Option<&'static str> {
