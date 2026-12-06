@@ -1615,8 +1615,15 @@ impl Reader<'_> {
             }
             let total_minor = read(row, total_at, *line)?;
             let mut buckets = Vec::with_capacity(total_at - name_at - 1);
-            for i in name_at + 1..total_at {
-                buckets.push((self.head.cells[i].clone(), read(row, i, *line)?));
+            for (i, label) in self
+                .head
+                .cells
+                .iter()
+                .enumerate()
+                .take(total_at)
+                .skip(name_at + 1)
+            {
+                buckets.push((label.clone(), read(row, i, *line)?));
             }
             let across = buckets
                 .iter()
