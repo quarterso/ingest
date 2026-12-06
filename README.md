@@ -47,7 +47,7 @@ Where each export comes from:
 - **Stripe**: Dashboard, Balance -> payout reconciliation, or an itemized balance-change report.
 - **Shopify**: Finances -> Payouts (and payout transactions).
 - **PayPal**: Reports -> Activity download, or the settlement report.
-- **QuickBooks / Xero books**: the general ledger, journal, trial balance or account list export.
+- **QuickBooks / Xero books**: the general ledger, journal, trial balance, account list or receivables aging summary export.
 
 Any CSV export can also be given as the Excel workbook (.xlsx) it was saved as: the one visible sheet is read row for
 row, so a record cites the row you see in Excel, and dates in date formats read as dates. A workbook with more than one
