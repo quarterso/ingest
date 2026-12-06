@@ -14,6 +14,7 @@ All notable changes to Quarter Ingest are recorded here. The format follows [Kee
 
 ### Added
 
+- **A receivables aging summary reads as records.** `read` gives a QuickBooks A/R Aging Summary or a Xero Aged Receivables Summary one `aging_line` per customer: `party`, `buckets` (each age column as the report heads it, with its `amount_minor`), `total_minor`, `as_of` (the day in the report's title) and `currency`, with its row as `line`. A row whose columns do not add up to its Total, or rows that do not add up to the report's total row, refuse the file. Made-up samples are in `fixtures/books/`.
 - **A trial balance reads as records.** `read` gives a QuickBooks or Xero trial balance export one `trial_balance_line` per account: `account`, `balance_minor` (debits positive, credits negative, as ledger lines are), `side` (`debit` or `credit`), `as_of` (the day in the report's title) and `currency`, with the row it came from as `line`. `check` counts those lines; before, a trial balance read as 0 records. A trial balance whose debits and credits differ is still refused.
 - **Every ledger line cites its row.** A `ledger_line` from a general ledger, journal or transaction list carries `line`, the first row of the file that posts to its account in its entry (it was `null`). In a workbook that is the Excel row. The hashed entry id is unchanged, so held records keep their ids.
 

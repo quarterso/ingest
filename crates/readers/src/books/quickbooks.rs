@@ -74,6 +74,10 @@ fn detect(h: &Head) -> Option<Report> {
     if unnamed && entries && h.title.contains("trial balance") {
         return Some(Report::TrialBalance);
     }
+    if unnamed && h.title.contains("a/r aging summary") && books(&["current"]) && books(&["total"])
+    {
+        return Some(Report::AgedReceivables);
+    }
     if !books(DIALECT.kind) || !books(DIALECT.date) {
         return None;
     }

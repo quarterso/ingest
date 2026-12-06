@@ -8,7 +8,7 @@ use time::macros::date;
 use super::{Book, Given, Report, System, read, read_given};
 use crate::Error;
 
-const FILES: [(&str, System, Report); 8] = [
+const FILES: [(&str, System, Report); 10] = [
     (
         "quickbooks-general-ledger.csv",
         System::QuickBooks,
@@ -40,6 +40,16 @@ const FILES: [(&str, System, Report); 8] = [
         "xero-chart-of-accounts.csv",
         System::Xero,
         Report::AccountList,
+    ),
+    (
+        "quickbooks-ar-aging-summary.csv",
+        System::QuickBooks,
+        Report::AgedReceivables,
+    ),
+    (
+        "xero-aged-receivables-summary.csv",
+        System::Xero,
+        Report::AgedReceivables,
     ),
 ];
 
@@ -406,6 +416,44 @@ fn same_day_transactions_alike_but_for_amount_stay_apart_in_a_general_ledger() {
     let gl = amounts(&ledger, "Mercury Checking");
     assert_eq!(gl.len(), 2, "{gl:?}");
     assert_eq!(gl, amounts(&journal, "Mercury Checking"));
+}
+
+#[test]
+fn an_aging_summary_gives_each_customer_its_columns_and_they_add_up() {
+    for (name, columns) in [
+        ("quickbooks-ar-aging-summary.csv", 5),
+        ("xero-aged-receivables-summary.csv", 6),
+    ] {
+        let b = book(name);
+        assert_eq!(b.as_of.unwrap().to_string(), "2026-10-31", "{name}");
+        let total: i64 = b.aging.iter().map(|a| a.total_minor).sum();
+        assert_eq!((b.aging.len(), total), (4, 2_777_575), "{name}");
+        let last = &b.aging[3];
+        assert_eq!(
+            (last.party.as_str(), last.total_minor),
+            ("Eskerfield Studio", 26_025),
+            "{name}"
+        );
+        assert_eq!(last.buckets.len(), columns, "{name}");
+        assert_eq!(last.buckets[0], ("current".to_owned(), 0), "{name}");
+        assert_eq!(last.buckets[1].1, -15_000, "{name}");
+        assert_eq!(last.buckets[columns - 1].1, 41_025, "{name}");
+        assert!(b.accounts.is_empty() && b.postings.is_empty(), "{name}");
+    }
+    let head =
+        "Example Co.\nA/R Aging Summary\n\"As of October 31, 2026\"\n\n,Current,1 - 30,Total\n";
+    refused(
+        &format!("{head}Brightfen Labs,10.00,5.00,16.00\n"),
+        "do not add up to its Total",
+    );
+    refused(
+        &format!("{head}Brightfen Labs,10.00,5.00,15.00\nTOTAL,10.00,5.00,15.01\n"),
+        "do not add up to the report's total",
+    );
+    refused(
+        "Example Co.\nA/R Aging Summary\n\n,Current,1 - 30,Total\nBrightfen Labs,10.00,5.00,15.00\n",
+        "names the day it stands at",
+    );
 }
 
 #[test]

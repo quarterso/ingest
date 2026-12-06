@@ -208,6 +208,7 @@ impl Kind {
             Kind::BankCsv => csv::read(bytes, &COLUMNS).map(|s| s.lines.len()),
             Kind::Books => books::read(bytes, csv::CURRENCY).map(|b| match b.report {
                 books::Report::TrialBalance => b.accounts.len(),
+                books::Report::AgedReceivables => b.aging.len(),
                 _ => b.postings.len(),
             }),
             Kind::Vendors => vendors::read(bytes, &VENDORS).map(|l| l.vendors.len()),
