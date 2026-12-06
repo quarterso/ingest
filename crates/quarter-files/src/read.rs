@@ -246,7 +246,7 @@ pub fn read_file(
                     .map(|p| {
                         json!({"line": p.line, "record": {"type": "ledger_line", "entry": p.entry,
                             "day": p.day.to_string(), "account": p.account, "amount_minor": p.amount_minor,
-                            "currency": book.currency}})
+                            "currency": book.currency, "party": p.party, "transaction_type": p.kind}})
                     })
                     .collect()
             };
@@ -484,6 +484,35 @@ mod tests {
         assert_eq!(rent["record"]["account"], "Mercury Checking");
         assert_eq!(rent["record"]["amount_minor"], -450_000);
         assert_eq!(rent["record"]["day"], "2025-11-02");
+        assert_eq!(rent["record"]["party"], "Harbor Lane Properties");
+        assert_eq!(rent["record"]["transaction_type"], "Expense");
+        // The other side of the entry, under its own account's heading, carries the same name and type.
+        let other = books("quickbooks-general-ledger.csv")
+            .into_iter()
+            .find(|v| {
+                v["record"]["entry"] == rent["record"]["entry"] && v["record"]["account"] == "Rent"
+            })
+            .unwrap();
+        assert_eq!(other["record"]["party"], "Harbor Lane Properties");
+        // A row with no name gives null, never an empty string.
+        for name in [
+            "quickbooks-general-ledger.csv",
+            "xero-general-ledger.csv",
+            "quickbooks-journal.csv",
+        ] {
+            for v in books(name) {
+                assert!(
+                    v["record"]["party"].is_null()
+                        || v["record"]["party"].as_str().is_some_and(|p| !p.is_empty())
+                );
+                assert!(v["record"].get("transaction_type").is_some(), "{name}");
+            }
+        }
+        let xero = books("xero-general-ledger.csv");
+        assert!(
+            xero.iter().any(|v| v["record"]["party"].is_string()),
+            "a Xero ledger names its contacts"
+        );
     }
 
     // An .xlsx card export reads through bytes_of like its CSV: the Type column sets the direction, and each record

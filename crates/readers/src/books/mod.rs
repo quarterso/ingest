@@ -124,6 +124,9 @@ pub struct Posting {
     pub amount_minor: i64,
     // The first row of the file that posts to this account in this entry.
     pub line: usize,
+    // The name on the entry's first row (a vendor, a customer), and its transaction type as the export writes it.
+    pub party: Option<String>,
+    pub kind: Option<String>,
 }
 
 // How a ledger's amounts were read, and why.
@@ -1492,12 +1495,15 @@ impl Reader<'_> {
                 format!("{base}-{n}")
             };
             if let Some(postings) = postings.as_deref_mut() {
+                let (party, kind) = (named(&t.party), named(&t.kind));
                 postings.extend(t.lines.iter().map(|(account, &v)| Posting {
                     entry: id.clone(),
                     day: t.day,
                     account: account.clone(),
                     amount_minor: v,
                     line: t.rows[account],
+                    party: party.clone(),
+                    kind: kind.clone(),
                 }));
             }
             let Some(&(_, kind, flow)) = typed else {

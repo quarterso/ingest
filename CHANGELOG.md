@@ -4,6 +4,10 @@ All notable changes to Quarter Ingest are recorded here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **A ledger line names who it was with.** A `ledger_line` carries `party`, the name on its entry's first row (a vendor, a customer), and `transaction_type`, the type as the export writes it (Expense, Bill Payment (Check), Credit Card Expense). Both are `null` where the export has none. Names are masked like every other name. Entry ids are unchanged.
+
 ## 0.3.5 (2026-12-06)
 
 ### Added
