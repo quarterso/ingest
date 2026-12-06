@@ -57,6 +57,7 @@ pub enum Report {
     Journal,
     TrialBalance,
     AccountList,
+    AgedReceivables,
 }
 
 impl Report {
@@ -67,6 +68,7 @@ impl Report {
             Report::Journal => "journal",
             Report::TrialBalance => "trial_balance",
             Report::AccountList => "account_list",
+            Report::AgedReceivables => "aged_receivables",
         }
     }
 }
@@ -132,6 +134,15 @@ pub struct Amounts {
     pub why: String,
 }
 
+// One customer's row of an aged receivables summary: what they owe, by how long it has been owed.
+pub struct Aging {
+    pub party: String,
+    // Each age column as the report heads it, lower case, with its amount.
+    pub buckets: Vec<(String, i64)>,
+    pub total_minor: i64,
+    pub line: usize,
+}
+
 pub struct Account {
     pub name: String,
     pub kind: String,
@@ -161,6 +172,7 @@ pub struct Book {
     pub currency: String,
     pub as_of: Option<Date>,
     pub accounts: Vec<Account>,
+    pub aging: Vec<Aging>,
     // Transactions of a type no record kind fits, such as journal entries, counted by type.
     pub skipped: BTreeMap<String, usize>,
     pub postings: Vec<Posting>,
@@ -539,7 +551,7 @@ pub fn read_given(bytes: &[u8], given: &Given) -> Result<Book, Error> {
     }
     Err(refuse(format!(
         "no header in its first {HEADER_ROWS} rows is a QuickBooks Online, QuickBooks Desktop or Xero general ledger, \
-         transaction list, journal, trial balance or account list; a ledger needs Date, Transaction Type (Type in \
+         transaction list, journal, trial balance, account list or receivables aging summary; a ledger needs Date, Transaction Type (Type in \
          QuickBooks Desktop) and Split columns, so export the report again with them"
     )))
 }
@@ -1083,6 +1095,7 @@ impl Reader<'_> {
             currency: self.currency.clone(),
             as_of: None,
             accounts: Vec::new(),
+            aging: Vec::new(),
             skipped: BTreeMap::new(),
             postings: Vec::new(),
             span: None,
@@ -1156,8 +1169,12 @@ impl Reader<'_> {
                 }
             }
             Report::AccountList => (book.accounts, book.footer_rows) = self.list(rows, footer_rows),
+            Report::AgedReceivables => {
+                book.as_of = Some(self.as_of()?);
+                (book.aging, book.footer_rows) = self.aging(rows, footer_rows)?;
+            }
         }
-        if book.accounts.is_empty() && book.span.is_none() {
+        if book.accounts.is_empty() && book.aging.is_empty() && book.span.is_none() {
             return Err(refuse("no row after the header names an account"));
         }
         Ok(book)
@@ -1526,7 +1543,7 @@ impl Reader<'_> {
             .find(p)
             .and_then(|i| date(title[i + p.len()..].lines().next()?.trim(), format))
             .ok_or_else(|| {
-                refuse("a trial balance names the day it stands at in its title, such as As of October 31, 2026")
+                refuse("the report names the day it stands at in its title, such as As of October 31, 2026")
             })
     }
 
@@ -1555,6 +1572,64 @@ impl Reader<'_> {
                 balance_minor: Some(self.money(row, *line)?),
                 line: *line,
             });
+        }
+        Ok((out, footer_rows))
+    }
+
+    // Each customer row adds up to its own Total, and the rows to the report's total row, or the file is refused.
+    fn aging(&self, rows: &Rows, mut footer_rows: usize) -> Result<(Vec<Aging>, usize), Error> {
+        let name_at = self.col(&["contact"]).unwrap_or(0);
+        let total_at = self
+            .col(&["total"])
+            .filter(|&t| t > name_at + 1)
+            .ok_or_else(|| refuse("an aging summary ends each row with a Total column"))?;
+        let places = places(&self.currency);
+        let read = |row: &[String], i: usize, line: usize| -> Result<i64, Error> {
+            let text = cell(row, Some(i));
+            if text.is_empty() {
+                return Ok(0);
+            }
+            amount(text, Some(','), '.', places)
+                .ok_or_else(|| at(line, "an amount is not one Quarter can read"))
+        };
+        let (mut out, mut sum, mut stated) = (Vec::new(), Some(0_i64), None);
+        for (line, row) in rows {
+            let party = cell(row, Some(name_at));
+            if party.is_empty() {
+                continue;
+            }
+            let amounts = (name_at + 1..=total_at).any(|i| !cell(row, Some(i)).is_empty());
+            if !amounts {
+                footer_rows += usize::from(stamp(party));
+                continue;
+            }
+            let total_minor = read(row, total_at, *line)?;
+            if summary(party) {
+                stated = Some((total_minor, *line));
+                continue;
+            }
+            let mut buckets = Vec::with_capacity(total_at - name_at - 1);
+            for i in name_at + 1..total_at {
+                buckets.push((self.head.cells[i].clone(), read(row, i, *line)?));
+            }
+            let across = buckets
+                .iter()
+                .try_fold(0_i64, |n, (_, v)| n.checked_add(*v));
+            if across != Some(total_minor) {
+                return Err(at(*line, "the row's columns do not add up to its Total"));
+            }
+            sum = sum.and_then(|n| n.checked_add(total_minor));
+            out.push(Aging {
+                party: named(party).unwrap_or_default(),
+                buckets,
+                total_minor,
+                line: *line,
+            });
+        }
+        if let Some((total, line)) = stated
+            && sum != Some(total)
+        {
+            return Err(at(line, "the rows do not add up to the report's total"));
         }
         Ok((out, footer_rows))
     }

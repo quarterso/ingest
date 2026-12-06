@@ -18,8 +18,9 @@ Sample counts were measured on 2026-12-01 against an earlier build of these read
 | paypal-settlement | PayPal settlement report | Doc | Reader exists; no file to test |
 | adyen-settlement-details | Adyen settlement details | Doc, 25 samples | Reader exists; sample results not recorded |
 | amazon-settlement | Amazon flat file V2 settlement | Doc, 6 samples, ours | Reader exists; ours read |
-| books | QuickBooks Online general ledger, account list, journal, trial balance | Ours, described by third parties | Ours read; no real file tested |
+| books | QuickBooks Online general ledger, account list, journal, trial balance, A/R aging summary | Ours, described by third parties | Ours read; no real file tested |
 | books | Xero general ledger, journal, trial balance, chart of accounts | **Real** (Xero demo company), ours | Ours read; the real general ledger detail and chart of accounts exports are refused today |
+| books | Xero aged receivables summary | Ours, laid out as the report is described | Ours read; no real file tested |
 | vendors | Vendor lists | Ours | Ours read |
 
 Not read at all: MT940, QIF, camt.052 and camt.054, IIF, NetSuite, Square.

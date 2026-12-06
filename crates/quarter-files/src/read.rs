@@ -240,6 +240,20 @@ pub fn read_file(
                             "currency": book.currency}})
                     })
                     .collect()
+            } else if let (books::Report::AgedReceivables, Some(day)) = (book.report, book.as_of) {
+                book.aging
+                    .iter()
+                    .map(|a| {
+                        let buckets: Vec<Value> = a
+                            .buckets
+                            .iter()
+                            .map(|(label, v)| json!({"label": label, "amount_minor": v}))
+                            .collect();
+                        json!({"line": a.line, "record": {"type": "aging_line", "party": a.party,
+                            "buckets": buckets, "total_minor": a.total_minor, "as_of": day.to_string(),
+                            "currency": book.currency}})
+                    })
+                    .collect()
             } else {
                 book.postings
                     .into_iter()
@@ -461,6 +475,30 @@ mod tests {
             (&sales["record"]["side"], &sales["record"]["as_of"]),
             (&json!("credit"), &json!("2026-10-31"))
         );
+    }
+
+    #[test]
+    fn an_aging_summary_reads_one_line_per_customer_citing_its_row() {
+        let got = books("quickbooks-ar-aging-summary.csv");
+        assert_eq!(got.len(), 4);
+        assert_eq!(
+            got[1],
+            json!({"line": 7, "record": {"type": "aging_line", "party": "Cobaltmere Media LLC",
+                "buckets": [{"label": "current", "amount_minor": 656_000},
+                    {"label": "1 - 30", "amount_minor": 655_500}, {"label": "31 - 60", "amount_minor": 0},
+                    {"label": "61 - 90", "amount_minor": 0}, {"label": "91 and over", "amount_minor": 0}],
+                "total_minor": 1_311_500, "as_of": "2026-10-31", "currency": "USD"}})
+        );
+        let xero = books("xero-aged-receivables-summary.csv");
+        assert_eq!(xero.len(), 4);
+        assert_eq!(
+            (
+                xero[0]["line"].as_u64(),
+                xero[0]["record"]["total_minor"].as_i64()
+            ),
+            (Some(6), Some(1_206_000))
+        );
+        assert_eq!(xero[0]["record"]["buckets"][1]["label"], "< 1 month");
     }
 
     #[test]

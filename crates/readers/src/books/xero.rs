@@ -39,6 +39,14 @@ fn detect(h: &Head) -> Option<Report> {
     if has(&["*code", "code"]) && has(DIALECT.list_name) && has(DIALECT.list_type) {
         return Some(Report::AccountList);
     }
+    if h.title.contains("aged receivables")
+        && h.title.contains(DIALECT.as_of.0)
+        && has(&["contact"])
+        && has(&["current"])
+        && has(&["total"])
+    {
+        return Some(Report::AgedReceivables);
+    }
     let entries = has(DIALECT.debit) && has(DIALECT.credit);
     if !entries {
         return None;
