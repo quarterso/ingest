@@ -140,7 +140,11 @@ impl Server {
         if !path.is_file() {
             return Err("that path is not a file".into());
         }
-        let bytes = bytes_of(&path).map_err(|_| "the file could not be read".to_string())?;
+        // A workbook that cannot be read says why (its message names no path); any other failure stays general.
+        let bytes = bytes_of(&path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::InvalidData => e.to_string(),
+            _ => "the file could not be read".to_string(),
+        })?;
         let kind = match args["as"].as_str() {
             Some(k) => Some(Kind::named(k).ok_or("unknown kind")?),
             None => None,

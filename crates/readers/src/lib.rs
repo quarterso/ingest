@@ -15,6 +15,7 @@ pub mod events;
 pub mod files;
 mod stripe;
 pub mod vendors;
+pub mod xlsx;
 
 // Messages name a path or format, never a body or a customer.
 #[derive(Debug, thiserror::Error)]

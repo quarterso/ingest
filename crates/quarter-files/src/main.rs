@@ -84,12 +84,18 @@ enum Command {
     },
 }
 
+// An Excel workbook (.xlsx) is read as the CSV it would save as, row for row (readers::xlsx), so every reader reads it
+// and every record cites the row a person sees in Excel.
 pub fn bytes_of(path: &Path) -> std::io::Result<Vec<u8>> {
     let mut out = Vec::new();
     std::fs::File::open(path)?
         .take(MAX_READ)
         .read_to_end(&mut out)?;
-    Ok(out)
+    match readers::xlsx::to_csv(&out) {
+        Ok(Some(csv)) => Ok(csv),
+        Ok(None) => Ok(out),
+        Err(why) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, why)),
+    }
 }
 
 // The fingerprint key, read or made only for a bank file, whose account fingerprints it keys: reading any other kind

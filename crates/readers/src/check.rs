@@ -22,7 +22,7 @@ pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
             .is_some_and(|h| h.eq_ignore_ascii_case(tag))
     };
     if bytes.starts_with(b"PK\x03\x04") {
-        Some("an Excel workbook (.xlsx) or another zipped file; open it and save it as CSV (UTF-8)")
+        Some("a zipped file that is not an Excel workbook; give the CSV or .xlsx inside it")
     } else if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
         Some("an older Excel workbook (.xls); open it and save it as CSV (UTF-8)")
     } else if bytes.starts_with(b"%PDF") {
@@ -576,7 +576,12 @@ mod tests {
     #[test]
     fn an_excel_pdf_or_utf16_file_is_named_by_what_it_is_in_the_check_and_the_readers() {
         let xlsx = b"PK\x03\x04\x14\x00\x06\x00\xff\xfe\x00";
-        assert!(sniff(xlsx).unwrap().starts_with("an Excel workbook"));
+        // A zip with no workbook inside; a real .xlsx is turned into CSV before any reader sees it (xlsx.rs).
+        assert!(
+            sniff(xlsx)
+                .unwrap()
+                .starts_with("a zipped file that is not an Excel workbook")
+        );
         assert!(sniff(b"%PDF-1.7\n").unwrap().starts_with("a PDF"));
         assert!(sniff(b"\xff\xfeD\x00a\x00").unwrap().starts_with("UTF-16"));
         assert!(
@@ -591,7 +596,7 @@ mod tests {
             checked["problems"][0]["why"]
                 .as_str()
                 .unwrap()
-                .starts_with("it is an Excel workbook")
+                .starts_with("it is a zipped file")
         );
         for kind in [Kind::BankCsv, Kind::Books, Kind::Vendors, Kind::Stripe] {
             let e = kind

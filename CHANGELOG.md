@@ -4,6 +4,10 @@ All notable changes to Quarter Ingest are recorded here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Excel workbooks (.xlsx) read like the CSV they would save as.** Every command (check, read, clean and the MCP tools) reads an `.xlsx` through `readers::xlsx`: the one visible sheet becomes CSV row for row, so CSV line N is Excel row N and every record cites the row a person sees; shared and inline strings are text, a number keeps Excel's 15 significant digits, a number in a date format is an ISO date (1900 and 1904 date systems), TRUE and FALSE stay words. Then the usual readers read it, so a card export saved as .xlsx keeps its direction from the `Type` column. Refused with a plain reason: more than one visible sheet (named), a password, ZIP64, or a part that would expand past 64 MiB (192 MiB in all). The zip is read in-crate with `miniz_oxide` for deflate only. Made-up test workbooks and their generator are in `crates/readers/tests/xlsx/`. A zip with no workbook inside is still refused, now named as such.
+
 ## 0.3.3 (2026-12-04)
 
 ### Added
