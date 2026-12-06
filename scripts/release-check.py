@@ -23,7 +23,8 @@ OK_EMAIL = re.compile(r"(@example\.(com|org|net)|\.(invalid|example|test)|@quart
 LONG = re.compile(r"\d{9,}")
 # The names retired before any announcement (renamed 2026-12-03). Case-sensitive, so ordinary words stay usable.
 RETIRED = re.compile(r"\b(Cent|Nickel|Dime)\b|Quarter Files|Quarter Pipelines|QUARTER_FILES_BIN|\bquarter (run|check|runs)\b")
-HISTORY = ("CHANGELOG.md", "scripts/release-check.py")
+# Files that name the retired words on purpose: the history, this check, and the test that keeps commands current.
+HISTORY = ("CHANGELOG.md", "scripts/release-check.py", "crates/readers/tests/no_stale_commands.rs")
 
 
 def main():
