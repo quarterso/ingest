@@ -76,9 +76,16 @@ def write(name, sheets, date1904=False, encrypted_flag=False):
         for part, text in parts.items():
             info = zipfile.ZipInfo(part, date_time=FIXED)
             info.compress_type = zipfile.ZIP_DEFLATED
-            if encrypted_flag:
-                info.flag_bits |= 1
             z.writestr(info, text)
+    if encrypted_flag:
+        # zipfile writes the flag bits itself, so set bit 0 (encrypted) in every local and central header afterwards.
+        raw = bytearray((HERE / name).read_bytes())
+        for sig, at in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+            i = raw.find(sig)
+            while i != -1:
+                raw[i + at] |= 1
+                i = raw.find(sig, i + 4)
+        (HERE / name).write_bytes(bytes(raw))
 
 
 d = lambda y, m, dd, s=False: ("date", serial(date(y, m, dd), s))  # noqa: E731

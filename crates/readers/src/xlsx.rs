@@ -402,14 +402,9 @@ fn cell_value(
                 .cloned()
                 .ok_or_else(|| format!("shared string {i} is missing"))
         }
-        "inlineStr" => Ok(c
-            .children()
-            .find(|n| is(*n, "is"))
-            .map(text_of)
-            .unwrap_or_default()),
-        "str" => Ok(v.to_string()),
+        "inlineStr" => Ok(c.children().find(|n| is(*n, "is")).map_or_default(text_of)),
+        "str" | "e" => Ok(v.to_string()),
         "b" => Ok(if v.trim() == "1" { "TRUE" } else { "FALSE" }.to_string()),
-        "e" => Ok(v.to_string()),
         "d" => Ok(v.get(..10).unwrap_or(v).to_string()),
         _ if v.is_empty() => Ok(String::new()),
         _ => {
