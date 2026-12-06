@@ -21,6 +21,9 @@ const TOTAL_LIMIT: usize = 192 * 1024 * 1024;
 const MAX_ROWS: u32 = 1_048_576;
 const MAX_COLS: u32 = 16_384;
 
+/// A sheet's rows: (row number, its non-empty cells as (column, text)).
+type Rows = Vec<(u32, Vec<(u32, String)>)>;
+
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const RELS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
@@ -336,7 +339,7 @@ fn sheet_rows(
     strings: &[String],
     dates: &[bool],
     date1904: bool,
-) -> Result<Vec<(u32, Vec<(u32, String)>)>, String> {
+) -> Result<Rows, String> {
     let doc = xml(text)?;
     let Some(data) = doc.descendants().find(|n| is(*n, "sheetData")) else {
         return Ok(Vec::new());
@@ -484,7 +487,7 @@ fn fifteen_digits(n: f64) -> String {
     if negative { format!("-{out}") } else { out }
 }
 
-fn write_csv(rows: &[(u32, Vec<(u32, String)>)]) -> Vec<u8> {
+fn write_csv(rows: &Rows) -> Vec<u8> {
     let width = rows
         .iter()
         .flat_map(|(_, cells)| cells.iter().map(|(c, _)| *c))
