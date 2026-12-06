@@ -1085,6 +1085,7 @@ impl Reader<'_> {
     }
 
     fn book(&self, report: Report, rows: &Rows) -> Result<Book, Error> {
+        let all = rows;
         let (rows, footer_rows) = footer(rows);
         let mut book = Book {
             system: self.d.system,
@@ -1171,7 +1172,8 @@ impl Reader<'_> {
             Report::AccountList => (book.accounts, book.footer_rows) = self.list(rows, footer_rows),
             Report::AgedReceivables => {
                 book.as_of = Some(self.as_of()?);
-                (book.aging, book.footer_rows) = self.aging(rows, footer_rows)?;
+                (book.aging, book.footer_rows) =
+                    self.aging(rows, &all[rows.len()..], footer_rows)?;
             }
         }
         if book.accounts.is_empty() && book.aging.is_empty() && book.span.is_none() {
@@ -1577,7 +1579,12 @@ impl Reader<'_> {
     }
 
     // Each customer row adds up to its own Total, and the rows to the report's total row, or the file is refused.
-    fn aging(&self, rows: &Rows, mut footer_rows: usize) -> Result<(Vec<Aging>, usize), Error> {
+    fn aging(
+        &self,
+        rows: &Rows,
+        closing: &Rows,
+        mut footer_rows: usize,
+    ) -> Result<(Vec<Aging>, usize), Error> {
         let name_at = self.col(&["contact"]).unwrap_or(0);
         let total_at = self
             .col(&["total"])
@@ -1592,7 +1599,7 @@ impl Reader<'_> {
             amount(text, Some(','), '.', places)
                 .ok_or_else(|| at(line, "an amount is not one Quarter can read"))
         };
-        let (mut out, mut sum, mut stated) = (Vec::new(), Some(0_i64), None);
+        let (mut out, mut sum) = (Vec::new(), Some(0_i64));
         for (line, row) in rows {
             let party = cell(row, Some(name_at));
             if party.is_empty() {
@@ -1603,11 +1610,10 @@ impl Reader<'_> {
                 footer_rows += usize::from(stamp(party));
                 continue;
             }
-            let total_minor = read(row, total_at, *line)?;
             if summary(party) {
-                stated = Some((total_minor, *line));
                 continue;
             }
+            let total_minor = read(row, total_at, *line)?;
             let mut buckets = Vec::with_capacity(total_at - name_at - 1);
             for i in name_at + 1..total_at {
                 buckets.push((self.head.cells[i].clone(), read(row, i, *line)?));
@@ -1626,10 +1632,14 @@ impl Reader<'_> {
                 line: *line,
             });
         }
-        if let Some((total, line)) = stated
-            && sum != Some(total)
+        // The report's own total row closes it, so it sits among the closing rows, never the customers.
+        let stated = closing
+            .iter()
+            .find(|(_, row)| summary(cell(row, Some(name_at))));
+        if let Some((line, row)) = stated
+            && sum != Some(read(row, total_at, *line)?)
         {
-            return Err(at(line, "the rows do not add up to the report's total"));
+            return Err(at(*line, "the rows do not add up to the report's total"));
         }
         Ok((out, footer_rows))
     }
