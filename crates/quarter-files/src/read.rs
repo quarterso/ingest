@@ -397,6 +397,28 @@ pub fn contract() -> Value {
 mod tests {
     use super::*;
 
+    // An .xlsx card export reads through bytes_of like its CSV: the Type column sets the direction, and each record
+    // cites the Excel row.
+    #[test]
+    fn an_xlsx_card_export_reads_with_purchases_as_money_out() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../readers/tests/xlsx/card-positive.xlsx");
+        let bytes = crate::bytes_of(&path).unwrap();
+        let today = time::macros::date!(2026 - 12 - 02);
+        let kind = kind_of(&bytes, None, today).unwrap();
+        let got: Vec<(i64, i64)> = records(kind, &bytes, today, &[0; 32])
+            .unwrap()
+            .iter()
+            .map(|v| {
+                (
+                    v["line"].as_i64().unwrap(),
+                    v["record"]["amount_minor"].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(got, vec![(2, -6299), (3, -1599), (4, 299)]);
+    }
+
     fn masked_str(s: &str) -> String {
         let mut v = Value::String(s.to_owned());
         masked(&mut v);

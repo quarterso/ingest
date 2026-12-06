@@ -49,6 +49,10 @@ Where each export comes from:
 - **PayPal**: Reports -> Activity download, or the settlement report.
 - **QuickBooks / Xero books**: the general ledger, journal, trial balance or account list export.
 
+Any CSV export can also be given as the Excel workbook (.xlsx) it was saved as: the one visible sheet is read row for
+row, so a record cites the row you see in Excel, and dates in date formats read as dates. A workbook with more than one
+visible sheet is refused with the sheet names; save the sheet you mean on its own. Older .xls workbooks are not read.
+
 `--as KIND` forces a reader; without it, the first reader that reads the whole file wins. `KIND` is one of: `bank-file`, `stripe`, `paypal-activity`, `shopify-payout-transactions`, `shopify-payouts`, `adyen-settlement-details`, `amazon-settlement`, `paypal-settlement`, `books`, `vendors`, `csv`, `stripe-events` (a processor's event export, one JSON event per line) and `events-log` (an app's processed-event log).
 
 ## What it answers, and what it refuses
