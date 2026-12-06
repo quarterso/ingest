@@ -400,6 +400,19 @@ mod tests {
     // An .xlsx card export reads through bytes_of like its CSV: the Type column sets the direction, and each record
     // cites the Excel row.
     #[test]
+    fn an_error_cell_in_an_amount_column_is_refused_never_read_as_zero() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../readers/tests/xlsx/error-amount.xlsx");
+        let bytes = crate::bytes_of(&path).unwrap();
+        let today = time::macros::date!(2026 - 12 - 02);
+        assert!(kind_of(&bytes, None, today).is_err());
+        let e = records(Kind::BankCsv, &bytes, today, &[0; 32])
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("line 2") && e.contains("amount"), "{e}");
+    }
+
+    #[test]
     fn an_xlsx_card_export_reads_with_purchases_as_money_out() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../readers/tests/xlsx/card-positive.xlsx");

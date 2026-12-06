@@ -321,6 +321,18 @@ fn is_date_format(code: &str) -> bool {
 
 // --- the sheet ------------------------------------------------------------------------------------------------------
 
+/// (column 2, row 7) to "B7".
+fn a1(col: u32, row: u32) -> String {
+    let mut letters = Vec::new();
+    let mut n = col;
+    while n > 0 {
+        let rem = (n - 1) % 26;
+        letters.push(char::from(b'A' + u8::try_from(rem).unwrap_or(0)));
+        n = (n - 1) / 26;
+    }
+    letters.iter().rev().collect::<String>() + &row.to_string()
+}
+
 /// "B7" to (row 7, column 2).
 fn cell_ref(r: &str) -> Option<(u32, u32)> {
     let letters: String = r.chars().take_while(char::is_ascii_alphabetic).collect();
@@ -372,8 +384,8 @@ fn sheet_rows(
                 ));
             }
             next_col = col + 1;
-            let value =
-                cell_value(c, strings, dates, date1904).map_err(|e| format!("row {r}: {e}"))?;
+            let value = cell_value(c, strings, dates, date1904)
+                .map_err(|e| format!("cell {}: {e}", a1(col, r)))?;
             if !value.is_empty() {
                 cells.push((col, value));
             }
@@ -389,11 +401,15 @@ fn cell_value(
     dates: &[bool],
     date1904: bool,
 ) -> Result<String, String> {
-    let v = c
-        .children()
-        .find(|n| is(*n, "v"))
-        .and_then(|n| n.text())
-        .unwrap_or("");
+    let cached = c.children().find(|n| is(*n, "v"));
+    let v = cached.and_then(|n| n.text()).unwrap_or("");
+    // A formula with no saved result (written by a script, never opened in Excel) would read as a silent blank.
+    if cached.is_none() && c.children().any(|n| is(n, "f")) && c.attribute("t") != Some("inlineStr")
+    {
+        return Err(
+            "it has a formula with no saved value; open the file in Excel and save it again".into(),
+        );
+    }
     match c.attribute("t").unwrap_or("n") {
         "s" => {
             let i: usize = v
@@ -567,6 +583,9 @@ mod tests {
 
     #[test]
     fn cell_references() {
+        assert_eq!(a1(1, 1), "A1");
+        assert_eq!(a1(28, 12), "AB12");
+        assert_eq!(a1(4, 7), "D7");
         assert_eq!(cell_ref("A1"), Some((1, 1)));
         assert_eq!(cell_ref("AB12"), Some((12, 28)));
         assert_eq!(cell_ref("A0"), None);

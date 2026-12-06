@@ -89,3 +89,19 @@ fn a_workbook_whose_parts_expand_past_the_cap_is_refused() {
     let e = to_csv(&bytes).unwrap_err();
     assert!(e.contains("too large"), "{e}");
 }
+
+#[test]
+fn a_formula_with_no_saved_value_is_refused_naming_the_cell() {
+    let e = csv_of("formula-no-value.xlsx").unwrap_err();
+    assert!(e.contains("cell D7"), "{e}");
+    assert!(e.contains("formula with no saved value"), "{e}");
+}
+
+#[test]
+fn an_error_cell_passes_through_as_its_text() {
+    let csv = csv_of("error-amount.xlsx").unwrap().unwrap();
+    assert_eq!(
+        csv,
+        "Date,Description,Amount\n2026-11-02,SPLIT FEE,#DIV/0!\n"
+    );
+}

@@ -26,6 +26,10 @@ def cell(ref, value, strings):
     """A cell: str -> shared string, ('inline', s) -> inline string, ('date', d) -> styled serial, bool, or number."""
     if isinstance(value, tuple) and value[0] == "inline":
         return f'<c r="{ref}" t="inlineStr"><is><t>{escape(value[1])}</t></is></c>'
+    if isinstance(value, tuple) and value[0] == "formula":  # a formula with no cached value, as scripts write them
+        return f'<c r="{ref}"><f>{escape(value[1])}</f></c>'
+    if isinstance(value, tuple) and value[0] == "error":  # an error result such as #DIV/0!
+        return f'<c r="{ref}" t="e"><v>{escape(value[1])}</v></c>'
     if isinstance(value, tuple) and value[0] == "date":
         return f'<c r="{ref}" s="1"><v>{value[1]}</v></c>'
     if isinstance(value, bool):
@@ -119,6 +123,14 @@ write(
             ],
         )
     ],
+)
+write(
+    "formula-no-value.xlsx",
+    [("Sheet1", [(1, ["Date", "Description", "Debit", "Amount"]), (7, [d(2026, 11, 2), "TOTAL", 12, ("formula", "SUM(C2:C6)")])])],
+)
+write(
+    "error-amount.xlsx",
+    [("Sheet1", [(1, ["Date", "Description", "Amount"]), (2, [d(2026, 11, 2), "SPLIT FEE", ("error", "#DIV/0!")])])],
 )
 write("date1904.xlsx", [("Sheet1", [(1, ["Date", "Amount"]), (2, [d(2026, 11, 2, True), 10])])], date1904=True)
 write("two-sheets.xlsx", [("November", [(1, ["Date", "Amount"])]), ("Notes", [(1, ["x"])])])
