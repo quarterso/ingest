@@ -4,6 +4,8 @@ All notable changes to Quarter Ingest are recorded here. The format follows [Kee
 
 ## [Unreleased]
 
+## 0.3.5 (2026-12-06)
+
 ### Added
 
 - **A trial balance reads as records.** `read` gives a QuickBooks or Xero trial balance export one `trial_balance_line` per account: `account`, `balance_minor` (debits positive, credits negative, as ledger lines are), `side` (`debit` or `credit`), `as_of` (the day in the report's title) and `currency`, with the row it came from as `line`. `check` counts those lines; before, a trial balance read as 0 records. A trial balance whose debits and credits differ is still refused.
