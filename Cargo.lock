@@ -668,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "quarter-files"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "clap",
  "hex",
@@ -702,7 +702,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "readers"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "hex",
  "jiff",
@@ -807,7 +807,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "schema"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "hex",
  "jsonschema",
