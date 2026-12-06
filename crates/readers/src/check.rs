@@ -206,7 +206,10 @@ impl Kind {
                 files::read(bytes, &Fingerprints::new(&[0; 32])).map(|f| f.lines.len())
             }
             Kind::BankCsv => csv::read(bytes, &COLUMNS).map(|s| s.lines.len()),
-            Kind::Books => books::read(bytes, csv::CURRENCY).map(|b| b.postings.len()),
+            Kind::Books => books::read(bytes, csv::CURRENCY).map(|b| match b.report {
+                books::Report::TrialBalance => b.accounts.len(),
+                _ => b.postings.len(),
+            }),
             Kind::Vendors => vendors::read(bytes, &VENDORS).map(|l| l.vendors.len()),
             Kind::Stripe => {
                 processor::read(bytes, today, &processor::Zone::named(None)?).map(|r| r.lines.len())

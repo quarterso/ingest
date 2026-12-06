@@ -122,6 +122,8 @@ pub struct Posting {
     pub day: Date,
     pub account: String,
     pub amount_minor: i64,
+    // The first row of the file that posts to this account in this entry.
+    pub line: usize,
 }
 
 // How a ledger's amounts were read, and why.
@@ -134,6 +136,8 @@ pub struct Account {
     pub name: String,
     pub kind: String,
     pub balance_minor: Option<i64>,
+    // The row of the file that names it: its balance or list row, or the first ledger row posting to it.
+    pub line: usize,
 }
 
 struct Entry {
@@ -642,10 +646,13 @@ struct Txn {
     num: String,
     party: String,
     lines: BTreeMap<String, i64>,
+    // The first row posting to each account.
+    rows: BTreeMap<String, usize>,
 }
 
 impl Txn {
     fn add(&mut self, account: String, amount: i64, line: usize) -> Result<(), Error> {
+        self.rows.entry(account.clone()).or_insert(line);
         let sum = self.lines.entry(account).or_insert(0);
         *sum = sum
             .checked_add(amount)
@@ -661,6 +668,7 @@ impl Txn {
             num,
             party,
             lines: BTreeMap::new(),
+            rows: BTreeMap::new(),
         }
     }
 }
@@ -1106,15 +1114,18 @@ impl Reader<'_> {
                         ),
                     ));
                 }
-                let mut names: Vec<&String> = txns.iter().flat_map(|t| t.lines.keys()).collect();
-                names.sort_unstable();
-                names.dedup();
+                let mut names: BTreeMap<&String, usize> = BTreeMap::new();
+                for (n, &line) in txns.iter().flat_map(|t| &t.rows) {
+                    let first = names.entry(n).or_insert(line);
+                    *first = line.min(*first);
+                }
                 book.accounts = names
                     .into_iter()
-                    .map(|n| Account {
+                    .map(|(n, line)| Account {
                         name: n.clone(),
                         kind: String::new(),
                         balance_minor: None,
+                        line,
                     })
                     .collect();
                 book.one_side = txns.iter().any(|t| unbalanced(&t));
@@ -1486,6 +1497,7 @@ impl Reader<'_> {
                     day: t.day,
                     account: account.clone(),
                     amount_minor: v,
+                    line: t.rows[account],
                 }));
             }
             let Some(&(_, kind, flow)) = typed else {
@@ -1541,6 +1553,7 @@ impl Reader<'_> {
                 name: self.account(account).unwrap_or_default(),
                 kind: String::new(),
                 balance_minor: Some(self.money(row, *line)?),
+                line: *line,
             });
         }
         Ok((out, footer_rows))
@@ -1551,7 +1564,7 @@ impl Reader<'_> {
         let (name_at, type_at) = (self.col(self.d.list_name), self.col(self.d.list_type));
         let mut out = Vec::new();
         let mut footed = footer_rows;
-        for (_, row) in rows {
+        for (line, row) in rows {
             let Some(account) = self.account(cell(row, name_at)) else {
                 continue;
             };
@@ -1564,6 +1577,7 @@ impl Reader<'_> {
                 name: account,
                 kind: kind.to_owned(),
                 balance_minor: None,
+                line: *line,
             });
         }
         (out, footed)

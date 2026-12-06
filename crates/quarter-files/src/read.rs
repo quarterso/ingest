@@ -124,7 +124,7 @@ pub struct Read {
     pub statements: Vec<Value>,
 }
 
-// Each record with its line; a books posting carries no line, as the books reader keeps none.
+// Each record with its line; a ledger line cites the first row of its entry that posts to its account.
 pub fn records(kind: Kind, bytes: &[u8], today: Date, key: &[u8; 32]) -> Result<Vec<Value>, Error> {
     read_file(kind, bytes, today, key, &CsvArgs::default()).map(|r| r.lines)
 }
@@ -227,14 +227,29 @@ pub fn read_file(
         }
         Kind::Books => {
             let book = books::read(bytes, csv::CURRENCY)?;
-            let lines = book
-                .postings
-                .into_iter()
-                .map(|p| {
-                    json!({"line": null, "record": {"type": "ledger_line", "entry": p.entry, "day": p.day.to_string(),
-                        "account": p.account, "amount_minor": p.amount_minor, "currency": book.currency}})
-                })
-                .collect();
+            // A trial balance gives one line per account: debits positive, credits negative, as ledger lines are.
+            let lines = if let (books::Report::TrialBalance, Some(day)) = (book.report, book.as_of)
+            {
+                book.accounts
+                    .iter()
+                    .map(|a| {
+                        let balance = a.balance_minor.unwrap_or(0);
+                        let side = if balance < 0 { "credit" } else { "debit" };
+                        json!({"line": a.line, "record": {"type": "trial_balance_line", "account": a.name,
+                            "balance_minor": balance, "side": side, "as_of": day.to_string(),
+                            "currency": book.currency}})
+                    })
+                    .collect()
+            } else {
+                book.postings
+                    .into_iter()
+                    .map(|p| {
+                        json!({"line": p.line, "record": {"type": "ledger_line", "entry": p.entry,
+                            "day": p.day.to_string(), "account": p.account, "amount_minor": p.amount_minor,
+                            "currency": book.currency}})
+                    })
+                    .collect()
+            };
             return Ok(Read {
                 lines,
                 statements: Vec::new(),
@@ -396,6 +411,80 @@ pub fn contract() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn books(name: &str) -> Vec<Value> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/books")
+            .join(name);
+        let bytes = crate::bytes_of(&path).unwrap();
+        let today = time::macros::date!(2026 - 12 - 02);
+        let kind = kind_of(&bytes, None, today).unwrap();
+        let first = records(kind, &bytes, today, &[0; 32]).unwrap();
+        assert_eq!(
+            first,
+            records(kind, &bytes, today, &[0; 32]).unwrap(),
+            "{name} reads the same twice"
+        );
+        first
+    }
+
+    #[test]
+    fn a_trial_balance_reads_one_line_per_account_citing_its_row() {
+        let got = books("quickbooks-trial-balance.csv");
+        assert_eq!(got.len(), 9);
+        assert_eq!(
+            got[0],
+            json!({"line": 6, "record": {"type": "trial_balance_line", "account": "Mercury Checking",
+                "balance_minor": 19_596_058, "side": "debit", "as_of": "2026-10-31", "currency": "USD"}})
+        );
+        assert_eq!(
+            got[2],
+            json!({"line": 8, "record": {"type": "trial_balance_line", "account": "Stripe Clearing",
+                "balance_minor": -25_000, "side": "credit", "as_of": "2026-10-31", "currency": "USD"}})
+        );
+        let net: i64 = got
+            .iter()
+            .map(|v| v["record"]["balance_minor"].as_i64().unwrap())
+            .sum();
+        assert_eq!(net, 0);
+
+        let xero = books("xero-trial-balance.csv");
+        let sales = &xero[0];
+        assert_eq!(
+            (
+                sales["line"].as_u64(),
+                sales["record"]["balance_minor"].as_i64()
+            ),
+            (Some(7), Some(-28_257_000))
+        );
+        assert_eq!(
+            (&sales["record"]["side"], &sales["record"]["as_of"]),
+            (&json!("credit"), &json!("2026-10-31"))
+        );
+    }
+
+    #[test]
+    fn every_ledger_line_cites_the_first_row_posting_to_its_account() {
+        for name in [
+            "quickbooks-general-ledger.csv",
+            "xero-general-ledger.csv",
+            "quickbooks-journal.csv",
+        ] {
+            let got = books(name);
+            assert!(!got.is_empty(), "{name}");
+            for v in &got {
+                assert_eq!(v["record"]["type"], "ledger_line", "{name}");
+                assert!(v["line"].as_u64().is_some_and(|n| n > 1), "{name}: {v}");
+            }
+        }
+        let rent = books("quickbooks-general-ledger.csv")
+            .into_iter()
+            .find(|v| v["line"] == 7)
+            .unwrap();
+        assert_eq!(rent["record"]["account"], "Mercury Checking");
+        assert_eq!(rent["record"]["amount_minor"], -450_000);
+        assert_eq!(rent["record"]["day"], "2025-11-02");
+    }
 
     // An .xlsx card export reads through bytes_of like its CSV: the Type column sets the direction, and each record
     // cites the Excel row.
