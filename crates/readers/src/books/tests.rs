@@ -1595,6 +1595,16 @@ fn an_aging_summary_keeps_customer_rows_only_and_checks_every_total() {
         &planted(XERO_AGING, "=SUM(F7:F12)", "=SUM(F7:F11)"),
         "line 13: the report's total row holds the formula =SUM(F7:F11) in its Total column",
     );
+    // A SUM is accepted only over exactly the customer rows: one row past the last customer, or one that skips the
+    // first, is refused.
+    refused(
+        &planted(XERO_AGING, "=SUM(B7:B12)", "=SUM(B7:B13)"),
+        "line 13: the report's total row holds the formula =SUM(B7:B13) in its 1 - 30 Days column",
+    );
+    refused(
+        &planted(XERO_AGING, "=SUM(B7:B12)", "=SUM(B8:B12)"),
+        "line 13: the report's total row holds the formula =SUM(B8:B12) in its 1 - 30 Days column",
+    );
     refused(
         &planted(XERO_AGING, "=SUM(C7:C12)", "8382.04"),
         "line 13: the report's total row says 31 - 60 Days is 8,382.04, but the customer rows under it add up to \

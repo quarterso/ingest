@@ -608,6 +608,45 @@ mod tests {
     }
 
     #[test]
+    fn a_formula_marked_to_calculate_is_its_formula_whatever_it_saved() {
+        let sheet = |f: &str| {
+            format!(
+                "<worksheet xmlns=\"{MAIN}\"><sheetData><row r=\"1\"><c r=\"A1\">{f}<v>9172.63</v></c></row>\
+                 </sheetData></worksheet>"
+            )
+        };
+        let read = |f: &str| sheet_rows(&sheet(f), &[], &[], false).unwrap();
+        // A nonzero saved value is still not read: the formula is written in its place.
+        assert_eq!(
+            read("<f ca=\"1\">SUM(B7:B12)</f>"),
+            vec![(1, vec![(1, "=SUM(B7:B12)".to_owned())])]
+        );
+        assert_eq!(
+            read("<f ca=\"true\">SUM(B7:B12)</f>"),
+            vec![(1, vec![(1, "=SUM(B7:B12)".to_owned())])]
+        );
+        // A formula not marked to calculate reads as its saved value, as before.
+        assert_eq!(
+            read("<f>SUM(B7:B12)</f>"),
+            vec![(1, vec![(1, "9172.63".to_owned())])]
+        );
+        // A marked formula with no text, shared from another cell, is refused.
+        assert!(
+            sheet_rows(
+                &sheet("<f ca=\"1\" t=\"shared\" si=\"0\"/>"),
+                &[],
+                &[],
+                false
+            )
+            .unwrap_err()
+            .contains("has not calculated yet")
+        );
+        // Through the whole CSV a reader sees, the saved number never appears.
+        let csv = String::from_utf8(write_csv(&read("<f ca=\"1\">SUM(B7:B12)</f>"))).unwrap();
+        assert_eq!(csv, "=SUM(B7:B12)\n");
+    }
+
+    #[test]
     fn not_a_workbook_is_left_alone() {
         assert_eq!(to_csv(b"Date,Amount\n"), Ok(None));
         assert_eq!(to_csv(b"PK\x03\x04 not really a zip"), Ok(None));
