@@ -9,6 +9,7 @@ use std::io::{ErrorKind, Read as _, Write as _};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 
 #[derive(clap::Args)]
@@ -68,6 +69,7 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
 }
 
 // A key inside a git work tree is one `git add .` away from being published, so it must be covered by an ignore rule.
+#[cfg(unix)]
 fn outside_git(path: &Path) -> Result<(), String> {
     let Some(tree) = path
         .ancestors()
@@ -92,6 +94,13 @@ fn outside_git(path: &Path) -> Result<(), String> {
         path.display(),
         tree.display()
     ))
+}
+
+// Under WebAssembly (wasm32-wasip1) the host chooses every folder the program can see and no git can run, so there is no
+// work tree to ask about: the key is wherever the host put it.
+#[cfg(not(unix))]
+fn outside_git(_path: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 // The key's folder is made readable by its owner only, and the key is written once, never over an existing file.
