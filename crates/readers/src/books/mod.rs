@@ -1189,19 +1189,7 @@ impl Reader<'_> {
                 let postings = (!book.one_side).then_some(&mut book.postings);
                 book.entries = self.entries(txns, &mut book.skipped, postings);
             }
-            Report::TrialBalance => {
-                book.as_of = Some(self.as_of()?);
-                (book.accounts, book.footer_rows) = self.balances(rows, footer_rows)?;
-                // Debits that differ from credits are the books' own finding: read, carried and said, never refused.
-                book.out_of_balance_minor = book
-                    .accounts
-                    .iter()
-                    .try_fold(0_i64, |n, a| n.checked_add(a.balance_minor.unwrap_or(0)))
-                    .ok_or_else(|| refuse("the trial balance's amounts are too large to add up"))?;
-                if !self.tb_total(all, &book.accounts)? {
-                    book.notes.push(NO_TOTAL_ROW.to_owned());
-                }
-            }
+            Report::TrialBalance => self.trial_balance(&mut book, rows, all, footer_rows)?,
             Report::AccountList => (book.accounts, book.footer_rows) = self.list(rows, footer_rows),
             Report::ArAgingSummary | Report::ApAgingSummary => {
                 book.as_of = Some(aging_day(self.head.title)?);
@@ -1601,6 +1589,28 @@ impl Reader<'_> {
 
     // The report's own total row, when it has one: its debit and its credit are each the account rows' sum, or a SUM
     // formula over exactly those rows. A trial balance with no total row is read as before.
+    // A trial balance's accounts as of its day. Debits that differ from credits are the books' own finding: read,
+    // carried and said, never refused.
+    fn trial_balance(
+        &self,
+        book: &mut Book,
+        rows: &Rows,
+        all: &Rows,
+        footer_rows: usize,
+    ) -> Result<(), Error> {
+        book.as_of = Some(self.as_of()?);
+        (book.accounts, book.footer_rows) = self.balances(rows, footer_rows)?;
+        book.out_of_balance_minor = book
+            .accounts
+            .iter()
+            .try_fold(0_i64, |n, a| n.checked_add(a.balance_minor.unwrap_or(0)))
+            .ok_or_else(|| refuse("the trial balance's amounts are too large to add up"))?;
+        if !self.tb_total(all, &book.accounts)? {
+            book.notes.push(NO_TOTAL_ROW.to_owned());
+        }
+        Ok(())
+    }
+
     // Whether the trial balance has a total row; a total row that disagrees with its account rows is refused.
     fn tb_total(&self, all: &Rows, accounts: &[Account]) -> Result<bool, Error> {
         let lines: HashSet<usize> = accounts.iter().map(|a| a.line).collect();
