@@ -1576,16 +1576,22 @@ impl Reader<'_> {
     // The report's own total row, when it has one: its debit and its credit are each the account rows' sum, or a SUM
     // formula over exactly those rows. A trial balance with no total row is read as before.
     fn tb_total(&self, all: &Rows, accounts: &[Account]) -> Result<(), Error> {
+        let lines: HashSet<usize> = accounts.iter().map(|a| a.line).collect();
+        let (Some(first), Some(last)) = (lines.iter().min(), lines.iter().max()) else {
+            return Ok(());
+        };
+        // The first total row after the accounts that carries an amount: a footer below it is never read.
+        let cols: Vec<usize> = [self.d.debit, self.d.credit]
+            .iter()
+            .filter_map(|names| self.col(names))
+            .collect();
         let total = |row: &[String]| {
             row.iter()
                 .take(2)
                 .any(|c| c.trim().eq_ignore_ascii_case("total"))
+                && cols.iter().any(|&c| !cell(row, Some(c)).is_empty())
         };
-        let Some((line, row)) = all.iter().rev().find(|(_, r)| total(r)) else {
-            return Ok(());
-        };
-        let lines: HashSet<usize> = accounts.iter().map(|a| a.line).collect();
-        let (Some(first), Some(last)) = (lines.iter().min(), lines.iter().max()) else {
+        let Some((line, row)) = all.iter().find(|(n, r)| n > last && total(r)) else {
             return Ok(());
         };
         let places = places(&self.currency);
