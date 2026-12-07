@@ -477,7 +477,27 @@ impl Reader<'_, '_> {
                 ),
             ));
         }
-        self.out.statement(number, &currency, closing);
+        // FrToDt, as the file writes it: the days the statement covers.
+        let on = |name: &str| {
+            path(stmt, &["FrToDt", name])
+                .and_then(|n| n.text())
+                .and_then(|t| t.trim().get(..10))
+                .and_then(day)
+        };
+        let coverage = match (
+            path(stmt, &["FrToDt"]).is_some(),
+            on("FrDtTm").or_else(|| on("FrDt")),
+            on("ToDtTm").or_else(|| on("ToDt")),
+        ) {
+            (false, ..) => None,
+            (true, Some(from), Some(through)) if from <= through => Some(super::Coverage {
+                from,
+                through,
+                source: "camt.053 FrToDt",
+            }),
+            (true, ..) => return Err(self.at(stmt, "FrToDt does not give a period of two dates")),
+        };
+        self.out.statement(number, &currency, closing, coverage);
         Ok(())
     }
 }

@@ -1349,3 +1349,88 @@ fn bai2_with_no_currency_in_its_group_or_account_reads_as_usd_and_says_which_lin
         Vec::<usize>::new()
     );
 }
+
+// Each statement carries the days it covers, as the file states them, so a partial statement is told from a quiet
+// account. The bank files here are invented; OFX and BAI2 state their period, and camt.053 does when FrToDt is there.
+fn coverage(f: &File) -> Vec<Option<(String, String, &'static str)>> {
+    f.accounts
+        .iter()
+        .map(|a| {
+            a.coverage
+                .map(|c| (c.from.to_string(), c.through.to_string(), c.source))
+        })
+        .collect()
+}
+
+#[test]
+fn each_statement_carries_the_days_it_covers() {
+    let span =
+        |from: &str, through: &str, source| Some((from.to_owned(), through.to_owned(), source));
+    assert_eq!(
+        coverage(&ok(OFX))[0],
+        span("2026-09-17", "2026-09-21", "OFX DTSTART and DTEND")
+    );
+    assert_eq!(
+        coverage(&ok(QFX))[0],
+        span("2026-09-01", "2026-09-21", "OFX DTSTART and DTEND")
+    );
+    // BAI2 states one day, the group's as-of date.
+    assert!(
+        coverage(&ok(BAI2))
+            .iter()
+            .all(|c| *c == span("2026-09-18", "2026-09-18", "BAI2 as-of date (02 record)"))
+    );
+    // camt.053 states FrToDt when the bank gives it; with none, the coverage is unknown, never guessed.
+    assert!(coverage(&ok(CAMT)).iter().all(Option::is_none));
+    let stmt = "<Id>STMT-2026-09-18</Id>\n      <CreDtTm>2026-09-21T08:00:00Z</CreDtTm>";
+    assert_eq!(CAMT.matches(stmt).count(), 1);
+    let dated = CAMT.replacen(
+        stmt,
+        &format!(
+            "{stmt}<FrToDt><FrDtTm>2026-09-01T00:00:00</FrDtTm><ToDtTm>2026-09-30T23:59:59</ToDtTm></FrToDt>"
+        ),
+        1,
+    );
+    assert_eq!(
+        coverage(&ok(&dated))[0],
+        span("2026-09-01", "2026-09-30", "camt.053 FrToDt")
+    );
+    // A period that does not read is refused, naming it.
+    let bad = OFX.replacen("<DTEND>20260921", "<DTEND>2026SEPT", 1);
+    assert!(refused(&bad).contains("DTSTART and DTEND do not give a period"));
+    let backwards = dated.replacen("<ToDtTm>2026-09-30", "<ToDtTm>2026-08-30", 1);
+    assert!(refused(&backwards).contains("FrToDt does not give a period of two dates"));
+}
+
+// Published sample files from open-source parsers of each format (MIT licensed), read only when
+// QUARTER_PUBLIC_SAMPLES names a local copy of the sample collection; never in this repository.
+#[test]
+fn published_samples_carry_their_stated_periods_when_given() {
+    let Ok(dir) = std::env::var("QUARTER_PUBLIC_SAMPLES") else {
+        eprintln!("skipped: set QUARTER_PUBLIC_SAMPLES to the folder of published sample files");
+        return;
+    };
+    let read_one = |name: &str| {
+        let bytes = std::fs::read(format!("{dir}/{name}")).unwrap();
+        read(&bytes, &keys()).unwrap_or_else(|e| panic!("{name}: {e}"))
+    };
+    let first = |f: &File| {
+        f.accounts[0]
+            .coverage
+            .map(|c| (c.from.to_string(), c.through.to_string()))
+    };
+    assert_eq!(
+        first(&read_one("ofx/jseutter-ofxparse/bank_medium.ofx")),
+        Some(("2009-04-01".into(), "2009-05-23".into()))
+    );
+    assert_eq!(
+        first(&read_one(
+            "camt053/genkgo-camt/camt053.v2.multi.statement.xml"
+        )),
+        Some(("2007-10-18".into(), "2007-10-18".into()))
+    );
+    assert_eq!(
+        first(&read_one("bai2/venturehacks-bai2/daily.bai2")),
+        Some(("2005-06-07".into(), "2005-06-07".into()))
+    );
+}

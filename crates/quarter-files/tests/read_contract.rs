@@ -264,8 +264,10 @@ fn the_head_line_lists_each_accounts_closing_balance() {
     assert_eq!(
         head["statements"],
         serde_json::json!([
-            {"account": "****2345", "currency": "USD", "closing_minor": 5_985_215},
-            {"account": "****1111", "currency": "USD", "closing_minor": 1_000_000}
+            {"account": "****2345", "currency": "USD", "closing_minor": 5_985_215,
+                "coverage": {"from": "2026-09-18", "through": "2026-09-18", "source": "BAI2 as-of date (02 record)"}},
+            {"account": "****1111", "currency": "USD", "closing_minor": 1_000_000,
+                "coverage": {"from": "2026-09-18", "through": "2026-09-18", "source": "BAI2 as-of date (02 record)"}}
         ])
     );
     // A CSV has no statements line in its head.
