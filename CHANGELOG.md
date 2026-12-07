@@ -4,6 +4,10 @@ All notable changes to Quarter Ingest are recorded here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **The two vendor demo-company aging exports are out of the repository.** 0.3.7 added a QuickBooks Online sample-company A/R Aging Summary and a Xero Demo Company Accounts Receivable Aging Summary to `fixtures/books/`; the vendors' terms for redistributing that data were not checked, so both are removed. In their place, `quickbooks-ar-aging-summary.csv` and `xero-ar-aging-summary.xlsx` keep every row, cell position and quirk of the real files (parent customers and their Total for rows, the report total, the run time, Xero's Percentage of total row and its `ca="1"` SUM formulas) with every name invented and every amount tripled, so each test still meets each trap. The real files are read only when `QUARTER_REAL_EXPORTS` names a folder holding them. The files remain in the history before this change.
+
 ## 0.3.7 (2026-12-06)
 
 ### Added

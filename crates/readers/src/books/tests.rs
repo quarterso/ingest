@@ -1453,8 +1453,8 @@ fn every_books_refusal_s_advice_reads_the_file_when_followed() {
 }
 
 // The two real receivables aging summaries: QuickBooks Online's sample company and Xero's US demo company.
-const QB_AGING: &str = "quickbooks-sample-ar-aging-summary-2026-12-06.csv";
-const XERO_AGING: &str = "xero-demo-us-ar-aging-summary-2026-12-31.xlsx";
+const QB_AGING: &str = "quickbooks-ar-aging-summary.csv";
+const XERO_AGING: &str = "xero-ar-aging-summary.xlsx";
 
 // A fixture as the text the reader sees: a workbook as the CSV it saves as.
 fn aging_text(name: &str) -> String {
@@ -1494,16 +1494,16 @@ fn a_real_aging_summary_reads_its_customer_rows() {
         ["CURRENT", "1 - 30", "31 - 60", "61 - 90", "91 AND OVER"]
     );
     let total: i64 = qb.aging.iter().map(|a| a.total_minor).sum();
-    assert_eq!(total, 528_152);
+    assert_eq!(total, 1_584_456);
     // The run time under the total is the one row after it.
     assert_eq!(qb.footer_rows, 1);
     let red_rock = qb.aging.iter().find(|a| a.line == 18).unwrap();
-    assert_eq!(red_rock.customer, "Red Rock Diner");
+    assert_eq!(red_rock.customer, "Juniper Diner");
     assert_eq!(
         red_rock.buckets.iter().map(|(_, v)| *v).collect::<Vec<_>>(),
-        [7_000, 0, 0, 15_600, 0]
+        [21_000, 0, 0, 46_800, 0]
     );
-    assert_eq!(red_rock.total_minor, 22_600);
+    assert_eq!(red_rock.total_minor, 67_800);
 
     let xero = aging(&aging_text(XERO_AGING));
     assert_eq!(
@@ -1520,15 +1520,15 @@ fn a_real_aging_summary_reads_its_customer_rows() {
         ["1 - 30 Days", "31 - 60 Days", "61 - 90 Days", "Older"]
     );
     let total: i64 = xero.aging.iter().map(|a| a.total_minor).sum();
-    assert_eq!(total, 917_263);
+    assert_eq!(total, 2_751_789);
     let city = &xero.aging[2];
     assert_eq!(
         (city.customer.as_str(), city.total_minor),
-        ("City Limousines", 116_995)
+        ("Teal Limousines", 350_985)
     );
     assert_eq!(
         city.buckets.iter().map(|(_, v)| *v).collect::<Vec<_>>(),
-        [0, 65_000, 1_995, 50_000]
+        [0, 195_000, 5_985, 150_000]
     );
     // The Percentage of total row is the one row after the total.
     assert_eq!(xero.footer_rows, 1);
@@ -1556,9 +1556,9 @@ fn an_aging_summary_keeps_customer_rows_only_and_checks_every_total() {
     assert_eq!(
         subs,
         [
-            ("0969 Ocean View Road", Some("Freeman Sporting Goods")),
-            ("55 Twin Lane", Some("Freeman Sporting Goods")),
-            ("Barnett Design", Some("Shara Barnett")),
+            ("12 Harbor Street", Some("Cedar Sports")),
+            ("40 Mill Lane", Some("Cedar Sports")),
+            ("Moss Design", Some("Lena Moss")),
         ]
     );
     let xero = aging(&aging_text(XERO_AGING));
@@ -1568,27 +1568,23 @@ fn an_aging_summary_keeps_customer_rows_only_and_checks_every_total() {
     refused(
         &planted(
             QB_AGING,
-            "Total for Freeman Sporting Goods,477.50",
-            "Total for Freeman Sporting Goods,477.51",
+            "Total for Cedar Sports,\"1,432.50\"",
+            "Total for Cedar Sports,\"1,432.51\"",
         ),
-        "line 11: the Total for Freeman Sporting Goods row says CURRENT is 477.51, but the customer rows under it \
-         add up to 477.50",
+        "line 11: the Total for Cedar Sports row says CURRENT is 1,432.51, but the customer rows under it \
+         add up to 1,432.50",
     );
     refused(
-        &planted(QB_AGING, "\"$5,281.52\"", "\"$5,281.53\""),
-        "line 27: the report's total row says Total is 5,281.53, but the customer rows under it add up to 5,281.52",
+        &planted(QB_AGING, "\"$15,844.56\"", "\"$15,844.57\""),
+        "line 27: the report's total row says Total is 15,844.57, but the customer rows under it add up to 15,844.56",
     );
     refused(
-        &planted(QB_AGING, "Mark Cho,314.28,,,,,314.28\r\n", ""),
-        "the report's total row says CURRENT is 3,756.02, but the customer rows under it add up to 3,441.74",
+        &planted(QB_AGING, "Hana Ruiz,942.84,,,,,942.84\r\n", ""),
+        "the report's total row says CURRENT is 11,268.06, but the customer rows under it add up to 10,325.22",
     );
     refused(
-        &planted(
-            QB_AGING,
-            "Total for Shara Barnett",
-            "Total for Shara Barnet",
-        ),
-        "line 22: the row Total for Shara Barnet closes no parent customer",
+        &planted(QB_AGING, "Total for Lena Moss", "Total for Lena Mos"),
+        "line 22: the row Total for Lena Mos closes no parent customer",
     );
     // Xero writes its totals as SUM formulas: one that leaves a customer out is refused, and a stated total is checked.
     refused(
@@ -1606,15 +1602,15 @@ fn an_aging_summary_keeps_customer_rows_only_and_checks_every_total() {
         "line 13: the report's total row holds the formula =SUM(B8:B12) in its 1 - 30 Days column",
     );
     refused(
-        &planted(XERO_AGING, "=SUM(C7:C12)", "8382.04"),
-        "line 13: the report's total row says 31 - 60 Days is 8,382.04, but the customer rows under it add up to \
-         8,382.05",
+        &planted(XERO_AGING, "=SUM(C7:C12)", "25146.14"),
+        "line 13: the report's total row says 31 - 60 Days is 25,146.14, but the customer rows under it add up to \
+         25,146.15",
     );
-    let stated = aging(&planted(XERO_AGING, "=SUM(C7:C12)", "8382.05"));
+    let stated = aging(&planted(XERO_AGING, "=SUM(C7:C12)", "25146.15"));
     assert_eq!(stated.aging.len(), 6);
     // With its total row gone the report may be cut short, so it is refused.
     refused(
-        &planted(QB_AGING, "TOTAL,", "Weiskopf Consulting II,"),
+        &planted(QB_AGING, "TOTAL,", "Quill Consulting II,"),
         "no total row (TOTAL or Total) ends the report",
     );
 }
@@ -1627,7 +1623,11 @@ fn an_aging_summary_refuses_a_row_it_does_not_know() {
         "line 15: the row Share of total comes after the report's total on line 13",
     );
     refused(
-        &planted(QB_AGING, "Mark Cho,", "Collections memo,,,,,,\r\nMark Cho,"),
+        &planted(
+            QB_AGING,
+            "Hana Ruiz,",
+            "Collections memo,,,,,,\r\nHana Ruiz,",
+        ),
         "line 16: the row Collections memo holds no amounts and no Total for Collections memo row closes it",
     );
     refused(
@@ -1654,18 +1654,18 @@ fn an_aging_summary_row_must_add_up_and_carries_its_header_labels() {
     refused(
         &planted(
             QB_AGING,
-            "Mark Cho,314.28,,,,,314.28",
-            "Mark Cho,314.28,,,,,314.29",
+            "Hana Ruiz,942.84,,,,,942.84",
+            "Hana Ruiz,942.84,,,,,942.85",
         ),
-        "line 16: the age columns of Mark Cho add up to 314.28, not to its Total of 314.29",
+        "line 16: the age columns of Hana Ruiz add up to 942.84, not to its Total of 942.85",
     );
     refused(
         &planted(
             XERO_AGING,
-            "Bayside Club,0,234,0,0,234",
-            "Bayside Club,0,234,0,0,235",
+            "Sage Club,0,702,0,0,702",
+            "Sage Club,0,702,0,0,703",
         ),
-        "line 8: the age columns of Bayside Club add up to 234.00, not to its Total of 235.00",
+        "line 8: the age columns of Sage Club add up to 702.00, not to its Total of 703.00",
     );
     let relabeled = aging(&planted(QB_AGING, "91 AND OVER", "Over 90 days"));
     assert_eq!(labels(&relabeled)[4], "Over 90 days");
@@ -1683,28 +1683,28 @@ fn an_aging_summary_keeps_a_credit_negative() {
     let qb = aging(
         &planted(
             QB_AGING,
-            "Kookies by Kathy,,,75.00,,,75.00",
-            "Kookies by Kathy,(20.00),,75.00,,,55.00",
+            "Ginger Bakery,,,225.00,,,225.00",
+            "Ginger Bakery,(20.00),,225.00,,,205.00",
         )
-        .replace("\"3,756.02\"", "\"3,736.02\"")
-        .replace("\"$5,281.52\"", "\"$5,261.52\""),
+        .replace("\"11,268.06\"", "\"11,248.06\"")
+        .replace("\"$15,844.56\"", "\"$15,824.56\""),
     );
     let kookies = qb.aging.iter().find(|a| a.line == 15).unwrap();
     assert_eq!(kookies.buckets[0].1, -2_000);
-    assert_eq!(kookies.total_minor, 5_500);
+    assert_eq!(kookies.total_minor, 20_500);
     let xero = aging(&planted(
         XERO_AGING,
-        "Bayside Club,0,234,0,0,234",
-        "Bayside Club,-34,234,0,0,200",
+        "Sage Club,0,702,0,0,702",
+        "Sage Club,-34,702,0,0,668",
     ));
     assert_eq!(xero.aging[1].buckets[0].1, -3_400);
-    assert_eq!(xero.aging[1].total_minor, 20_000);
+    assert_eq!(xero.aging[1].total_minor, 66_800);
     let all_credit = aging(&planted(
         XERO_AGING,
-        "Bayside Club,0,234,0,0,234",
-        "Bayside Club,0,-234,0,0,-234",
+        "Sage Club,0,702,0,0,702",
+        "Sage Club,0,-702,0,0,-702",
     ));
-    assert_eq!(all_credit.aging[1].total_minor, -23_400);
+    assert_eq!(all_credit.aging[1].total_minor, -70_200);
 }
 
 // Rule 5: the day comes from the file's title, never from today.
@@ -1722,5 +1722,32 @@ fn an_aging_summary_with_no_day_in_its_title_is_refused() {
     refused(
         &planted(QB_AGING, "As of Dec 6, 2026", "As of Dec 32, 2026"),
         "does not give a day Quarter can read",
+    );
+}
+
+// The vendors' own demo-company exports are not in this repository (their terms for redistribution are not checked).
+// Set QUARTER_REAL_EXPORTS to a folder holding them to read them here; without it this test says so and passes.
+#[test]
+fn the_real_demo_company_agings_read_when_given() {
+    let Ok(dir) = std::env::var("QUARTER_REAL_EXPORTS") else {
+        eprintln!("skipped: set QUARTER_REAL_EXPORTS to the folder of real demo-company exports");
+        return;
+    };
+    let read_one = |name: &str| {
+        let bytes = std::fs::read(format!("{dir}/{name}")).unwrap();
+        let text = match crate::xlsx::to_csv(&bytes).unwrap() {
+            Some(csv) => String::from_utf8(csv).unwrap(),
+            None => String::from_utf8(bytes).unwrap(),
+        };
+        aging(&text)
+    };
+    let qb = read_one("quickbooks-sample-ar-aging-summary-2026-12-06.csv");
+    assert_eq!(qb.aging.len(), 17);
+    assert_eq!(qb.aging.iter().map(|a| a.total_minor).sum::<i64>(), 528_152);
+    let xero = read_one("xero-demo-us-ar-aging-summary-2026-12-31.xlsx");
+    assert_eq!(xero.aging.len(), 6);
+    assert_eq!(
+        xero.aging.iter().map(|a| a.total_minor).sum::<i64>(),
+        917_263
     );
 }
