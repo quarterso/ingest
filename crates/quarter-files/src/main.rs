@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use readers::check::{Kind, NAMES};
-use time::OffsetDateTime;
+use time::{Date, OffsetDateTime};
 
 mod clean;
 mod key;
@@ -36,6 +36,14 @@ enum Command {
         /// Read it as this kind only
         #[arg(long = "as", value_parser = NAMES)]
         kind: Option<String>,
+        /// A books file's currency, a 3-letter ISO 4217 code: without it books are read as USD, and a file that names
+        /// another currency is refused
+        #[arg(long, value_name = "CODE")]
+        currency: Option<String>,
+        /// An Account List export, whose Type column gives each account's side; a general ledger that writes each
+        /// amount in its account's own sense (with a Distribution account column) needs it
+        #[arg(long)]
+        accounts: Option<PathBuf>,
     },
     /// Print the file's records as JSON lines, each with the line it came from
     Read {
@@ -53,6 +61,10 @@ enum Command {
         /// file it also lists each account's closing balance
         #[arg(long)]
         schema_version: bool,
+        /// An Account List export, whose Type column gives each account's side; a general ledger that writes each
+        /// amount in its account's own sense (with a Distribution account column) needs it
+        #[arg(long)]
+        accounts: Option<PathBuf>,
         // Boxed: ten column options would make every Command as large as this one.
         #[command(flatten)]
         csv: Box<read::CsvArgs>,
@@ -98,6 +110,51 @@ pub fn bytes_of(path: &Path) -> std::io::Result<Vec<u8>> {
     }
 }
 
+// The contract first, when asked, then the records: a file that is refused prints nothing on stdout.
+fn print_read(file: &Path, found: Kind, got: read::Read, schema_version: bool, mask: bool) {
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
+    if schema_version {
+        let mut head = read::contract();
+        if !got.statements.is_empty() {
+            head["statements"] = got.statements.into();
+        }
+        if let Some(summary) = got.summary.as_object() {
+            for (k, v) in summary {
+                head[k] = v.clone();
+            }
+        }
+        println!("{head}");
+    }
+    for mut r in got.lines {
+        r["file"] = name.clone().into();
+        r["kind"] = found.name().into();
+        if mask {
+            read::masked(&mut r);
+        }
+        println!("{r}");
+    }
+}
+
+// `read --accounts`: a QuickBooks general ledger's lines, read with its Account List.
+fn print_ledger(
+    file: &Path,
+    bytes: &[u8],
+    list: &Path,
+    schema_version: bool,
+    mask: bool,
+) -> Result<(), String> {
+    let got = read::read_books_with(bytes, &account_list(list)?).map_err(|e| e.to_string())?;
+    print_read(file, Kind::Books, got, schema_version, mask);
+    Ok(())
+}
+
+// The Account List given with --accounts, read as QuickBooks account types.
+fn account_list(path: &Path) -> Result<readers::books::AccountTypes, String> {
+    let bytes = bytes_of(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    readers::books::AccountTypes::read(&bytes, readers::csv::CURRENCY)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 // The fingerprint key, read or made only for a bank file, whose account fingerprints it keys: reading any other kind
 // keeps nothing on disk.
 fn key_for(kind: Kind, key: &key::KeyArgs) -> Result<[u8; 32], String> {
@@ -108,13 +165,41 @@ fn key_for(kind: Kind, key: &key::KeyArgs) -> Result<[u8; 32], String> {
     }
 }
 
+// `check`: a books file with its Account List or its stated currency, or any file as it reads.
+fn checked(
+    bytes: &[u8],
+    kind: Option<Kind>,
+    accounts: Option<PathBuf>,
+    currency: Option<String>,
+    today: Date,
+) -> Result<serde_json::Value, String> {
+    Ok(match (accounts, currency) {
+        (Some(_), Some(_)) => {
+            return Err(
+                "--accounts reads a QuickBooks ledger as USD; give it without --currency".into(),
+            );
+        }
+        (Some(list), None) => readers::check::books_with_accounts(bytes, &account_list(&list)?),
+        (None, Some(c)) if readers::books::names_a_report(bytes) => {
+            readers::check::books_in(bytes, &c.to_ascii_uppercase())
+        }
+        (None, Some(_)) => return Err("--currency in check reads a books file".into()),
+        (None, None) => read::checked(bytes, kind, today),
+    })
+}
+
 fn run(cli: Cli) -> Result<(), String> {
     let today = OffsetDateTime::now_utc().date();
     let kind = |k: &Option<String>| k.as_deref().and_then(Kind::named);
     match cli.command {
-        Command::Check { file, kind: k } => {
+        Command::Check {
+            file,
+            kind: k,
+            currency,
+            accounts,
+        } => {
             let bytes = bytes_of(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-            let out = read::checked(&bytes, kind(&k), today);
+            let out = checked(&bytes, kind(&k), accounts, currency, today)?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
@@ -127,10 +212,28 @@ fn run(cli: Cli) -> Result<(), String> {
             mask,
             format: _,
             schema_version,
+            accounts,
             csv,
             key,
         } => {
             let bytes = bytes_of(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            if let Some(list) = accounts {
+                if !matches!(kind(&k), None | Some(Kind::Books)) || csv.given() {
+                    return Err("--accounts reads a QuickBooks general ledger, as books".into());
+                }
+                return print_ledger(&file, &bytes, &list, schema_version, mask);
+            }
+            // --currency alone, on a books file: the books' currency, never a bank CSV option.
+            if let Some(c) = csv.currency.as_deref().filter(|_| {
+                !csv.given_besides_currency()
+                    && matches!(kind(&k), None | Some(Kind::Books))
+                    && readers::books::names_a_report(&bytes)
+            }) {
+                let got = read::read_books_in(&bytes, &c.to_ascii_uppercase())
+                    .map_err(|e| e.to_string())?;
+                print_read(&file, Kind::Books, got, schema_version, mask);
+                return Ok(());
+            }
             let given = match (csv.given(), kind(&k)) {
                 (false, given) => given,
                 (true, None | Some(Kind::BankCsv)) => Some(Kind::BankCsv),
@@ -143,30 +246,9 @@ fn run(cli: Cli) -> Result<(), String> {
             };
             let found = read::kind_of(&bytes, given, today)?;
             let key = key_for(found, &key)?;
-            let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
             let got =
                 read::read_file(found, &bytes, today, &key, &csv).map_err(|e| e.to_string())?;
-            // The contract first, then the records: a file that is refused prints nothing on stdout.
-            if schema_version {
-                let mut head = read::contract();
-                if !got.statements.is_empty() {
-                    head["statements"] = got.statements.into();
-                }
-                if let Some(summary) = got.summary.as_object() {
-                    for (k, v) in summary {
-                        head[k] = v.clone();
-                    }
-                }
-                println!("{head}");
-            }
-            for mut r in got.lines {
-                r["file"] = name.clone().into();
-                r["kind"] = found.name().into();
-                if mask {
-                    read::masked(&mut r);
-                }
-                println!("{r}");
-            }
+            print_read(&file, found, got, schema_version, mask);
             Ok(())
         }
         Command::Clean {

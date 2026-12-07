@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // QuickBooks and Xero report exports read into records and the accounts they name; local files, no network.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
@@ -11,8 +11,10 @@ use time::Date;
 use crate::csv::{MAX_FILE_BYTES, amount, at, date, footer, refuse, rows, shape};
 use crate::{Error, mask, name, party, places};
 use aging::aging_day;
+pub use distribution::AccountTypes;
 
 mod aging;
+mod distribution;
 mod quickbooks;
 #[cfg(test)]
 mod tests;
@@ -226,6 +228,9 @@ pub struct Book {
     // A trial balance's debits less its credits: not 0 when the books themselves are out of balance. A finding about
     // the books, read and carried, never a refusal.
     pub out_of_balance_minor: i64,
+    // Said when the file names no currency and the caller stated none: "amounts read as USD (the file names no
+    // currency)". None when the file or the caller named it.
+    pub currency_note: Option<String>,
     // A ledger's opening balances and the day they stand at, the day before its period.
     pub openings: Vec<Opening>,
     pub opening_as_of: Option<Date>,
@@ -510,12 +515,21 @@ pub fn party_ids(first_names: &BTreeMap<String, String>) -> BTreeMap<String, Str
 // What comes with a file: its currency, the form of its dates, and each account's type the store holds.
 pub struct Given<'g> {
     pub currency: &'g str,
+    // Whether the caller stated the currency (--currency), rather than Quarter assuming USD.
+    pub currency_stated: bool,
     pub date_format: Option<&'g str>,
     pub kind: &'g dyn Fn(System, &str) -> Option<String>,
+    // A QuickBooks Account List, given with --accounts: what a general ledger in each account's own sense needs.
+    pub accounts: Option<&'g AccountTypes>,
 }
 
 // Whether a file's first rows name a books report this reader knows, by the test read_given makes. The bank CSV
 // reader refuses such a file, so a ledger or journal is never read as a bank statement.
+// Whether a file is a books report this reader knows, by its first rows: what `--currency` for books asks first.
+pub fn names_a_report(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_ok_and(is_report)
+}
+
 pub(crate) fn is_report(text: &str) -> bool {
     let Ok(rows) = rows(text.strip_prefix('\u{feff}').unwrap_or(text)) else {
         return false;
@@ -539,11 +553,42 @@ pub(crate) fn is_report(text: &str) -> bool {
     false
 }
 
+// Read with the currency stated by the caller (--currency): no note that it was assumed.
+pub fn read_in(bytes: &[u8], currency: &str) -> Result<Book, Error> {
+    let given = Given {
+        currency,
+        currency_stated: true,
+        date_format: None,
+        kind: &|_, _| None,
+        accounts: None,
+    };
+    read_given(bytes, &given)
+}
+
 pub fn read(bytes: &[u8], currency: &str) -> Result<Book, Error> {
     let given = Given {
         currency,
+        currency_stated: false,
         date_format: None,
         kind: &|_, _| None,
+        accounts: None,
+    };
+    read_given(bytes, &given)
+}
+
+// A QuickBooks general ledger read with its Account List (--accounts): each account's side from its Type.
+pub fn read_with_accounts(
+    bytes: &[u8],
+    currency: &str,
+    accounts: &AccountTypes,
+) -> Result<Book, Error> {
+    let kind = |_: System, account: &str| accounts.side(account);
+    let given = Given {
+        currency,
+        currency_stated: false,
+        date_format: None,
+        kind: &kind,
+        accounts: Some(accounts),
     };
     read_given(bytes, &given)
 }
@@ -587,9 +632,20 @@ pub fn read_given(bytes: &[u8], given: &Given) -> Result<Book, Error> {
                     currency: currency.to_ascii_uppercase(),
                     date_format: d.date_format.to_owned(),
                     kind: given.kind,
+                    placed: None,
                 };
                 reader.date_format = reader.date_form(&rows[i + 1..], given.date_format)?;
-                return reader.book(report, &rows[i + 1..]);
+                if let Some(accounts) = given
+                    .accounts
+                    .filter(|_| report == Report::GeneralLedger && distribution::layout(&head))
+                {
+                    reader.placed = Some(reader.place(&rows[i + 1..], accounts)?);
+                }
+                let named = named_currencies(row, &title, &rows[i + 1..]);
+                let note = stated_currency(&named, &reader.currency, given.currency_stated)?;
+                let mut book = reader.book(report, &rows[i + 1..])?;
+                book.currency_note = note;
+                return Ok(book);
             }
         }
         title.push_str(&cells.join(" "));
@@ -600,6 +656,71 @@ pub fn read_given(bytes: &[u8], given: &Given) -> Result<Book, Error> {
          transaction list, journal, trial balance, account list or receivables aging summary; a ledger needs Date, Transaction Type (Type in \
          QuickBooks Desktop) and Split columns, so export the report again with them"
     )))
+}
+
+// The currencies a books file names itself: in a header as Amount (CAD), in a Currency column, or in its title as
+// "Amounts in CAD" or "Currency: CAD". Upper case, each once.
+fn named_currencies(header: &[String], title: &str, rows: &Rows) -> BTreeSet<String> {
+    let code = |t: &str| -> Option<String> {
+        let t = t.trim();
+        (t.len() == 3 && t.bytes().all(|b| b.is_ascii_alphabetic())).then(|| t.to_ascii_uppercase())
+    };
+    let mut out = BTreeSet::new();
+    for h in header {
+        if let Some(c) = h
+            .rsplit_once('(')
+            .and_then(|(_, rest)| rest.trim().strip_suffix(')'))
+            .and_then(code)
+        {
+            out.insert(c);
+        }
+    }
+    let column = header
+        .iter()
+        .position(|h| ["currency", "currency code"].contains(&h.trim().to_lowercase().as_str()));
+    if let Some(at) = column {
+        out.extend(rows.iter().filter_map(|(_, r)| code(cell(r, Some(at)))));
+    }
+    for line in title.lines() {
+        let line = line.trim();
+        if let Some(c) = ["amounts in ", "currency: "]
+            .iter()
+            .find_map(|p| line.strip_prefix(p))
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(code)
+        {
+            out.insert(c);
+        }
+    }
+    out
+}
+
+// Said when the file names no currency and the caller stated none: the amounts are read as the default, and the
+// reading says so. A file that names another currency than the one it is read in is refused.
+fn stated_currency(
+    named: &BTreeSet<String>,
+    currency: &str,
+    stated: bool,
+) -> Result<Option<String>, Error> {
+    let list = |s: &BTreeSet<String>| s.iter().cloned().collect::<Vec<_>>().join(", ");
+    match named.iter().collect::<Vec<_>>().as_slice() {
+        [] if !stated => Ok(Some(format!(
+            "amounts read as {currency} (the file names no currency)"
+        ))),
+        [] => Ok(None),
+        [one] if one.as_str() == currency => Ok(None),
+        [one] if !stated => Err(refuse(format!(
+            "the file names its currency as {one}, and Quarter reads books as {currency} unless told; read it with \
+             --currency {one}"
+        ))),
+        [one] => Err(refuse(format!(
+            "the file names its currency as {one}, but --currency says {currency}"
+        ))),
+        _ => Err(refuse(format!(
+            "the file names more than one currency ({}); export each currency on its own",
+            list(named)
+        ))),
+    }
 }
 
 // The period a report's title states, as April 2026, January 1 - April 30, 2026, August 1-31, 2026 or 1 April 2026 to 30 April 2026.
@@ -640,6 +761,9 @@ struct Reader<'r> {
     currency: String,
     date_format: String,
     kind: &'r dyn Fn(System, &str) -> Option<String>,
+    // A QuickBooks general ledger with a Distribution account column: each line's account as a full path, by row,
+    // resolved from its headings through the Account List, and what was read past (see distribution.rs).
+    placed: Option<distribution::Placed>,
 }
 
 type Rows = [(usize, Vec<String>)];
@@ -781,6 +905,12 @@ fn balanced(t: &Txn) -> bool {
 // An account type's own sense: 1 where an increase is a debit, -1 where it is a credit.
 fn sense(kind: &str) -> Option<i64> {
     let k = kind.to_lowercase();
+    // An account's side as the Account List's type table gives it (distribution.rs).
+    match k.as_str() {
+        "debit" => return Some(1),
+        "credit" => return Some(-1),
+        _ => {}
+    }
     let has = |words: &[&str]| words.iter().any(|w| k.contains(w));
     if has(&[
         "payable",
@@ -1132,10 +1262,9 @@ impl Reader<'_> {
         at.inspect(|&k| open.truncate(k)).is_some()
     }
 
-    fn book(&self, report: Report, rows: &Rows) -> Result<Book, Error> {
-        let all = rows;
-        let (rows, footer_rows) = footer(rows);
-        let mut book = Book {
+    // A book of this report with nothing read yet.
+    fn empty_book(&self, report: Report, footer_rows: usize) -> Book {
+        Book {
             system: self.d.system,
             read_as: self.d.edition,
             report,
@@ -1153,10 +1282,17 @@ impl Reader<'_> {
             footer_rows,
             notes: Vec::new(),
             out_of_balance_minor: 0,
+            currency_note: None,
             openings: Vec::new(),
             opening_as_of: None,
             entries: Vec::new(),
-        };
+        }
+    }
+
+    fn book(&self, report: Report, rows: &Rows) -> Result<Book, Error> {
+        let all = rows;
+        let (rows, footer_rows) = footer(rows);
+        let mut book = self.empty_book(report, footer_rows);
         match report {
             Report::GeneralLedger | Report::Journal | Report::TransactionList => {
                 let d = self.d;
@@ -1209,7 +1345,10 @@ impl Reader<'_> {
                 book.entries = self.entries(txns, &mut book.skipped, postings);
             }
             Report::TrialBalance => self.trial_balance(&mut book, rows, all, footer_rows)?,
-            Report::AccountList => (book.accounts, book.footer_rows) = self.list(rows, footer_rows),
+            Report::AccountList => {
+                (book.accounts, book.footer_rows) = self.list(rows, footer_rows);
+                self.list_total(all, &book.accounts)?;
+            }
             Report::AccountTransactions => {
                 self.account_transactions(all, &mut book)?;
                 return Ok(book);
@@ -1225,6 +1364,7 @@ impl Reader<'_> {
                 return Ok(book);
             }
         }
+        self.placed.iter().for_each(|p| p.notes(&mut book));
         if book.accounts.is_empty() && book.span.is_none() {
             return Err(refuse("no row after the header names an account"));
         }
@@ -1314,7 +1454,8 @@ impl Reader<'_> {
             // The newer QuickBooks layout heads a section in its Distribution account column.
             let heading = filled.len() == 1
                 && (account_at.is_none()
-                    || (report == Report::GeneralLedger && cell(row, account_at) == *first));
+                    || (report == Report::GeneralLedger
+                        && (cell(row, account_at) == *first || cell(row, Some(0)) == *first)));
             if day.is_none() && heading {
                 section = self.heading(row, first, &mut open);
                 continue;
@@ -1323,10 +1464,20 @@ impl Reader<'_> {
                 let why = format!("the date does not read as {}", self.date_format);
                 return Err(self.refuse_cell(*line, &why, date_at, &date_fix(shown)));
             }
-            let Some(account) =
-                self.row_account(report, row, *line, account_at, section.as_ref())?
-            else {
-                continue;
+            // A ledger placed through the Account List names each line's account by its row; a row it left out holds
+            // no amount (an inventory quantity line) and is no line.
+            let account = if let Some(placed) = &self.placed {
+                let Some(path) = placed.by_line.get(line) else {
+                    continue;
+                };
+                path.clone()
+            } else {
+                let Some(account) =
+                    self.row_account(report, row, *line, account_at, section.as_ref())?
+                else {
+                    continue;
+                };
+                account
             };
             let amount = match sense {
                 Some(s) => {
@@ -1465,6 +1616,15 @@ impl Reader<'_> {
                 ),
                 natural.unwrap_or_default(),
             ),
+            // QuickBooks Online's current ledger writes each amount in its account's own sense: with no types, name the
+            // Account List export it needs rather than a transaction.
+            (_, false) if natural.is_none() && distribution::layout(self.head) => {
+                return Err(refuse(format!(
+                    "this QuickBooks general ledger writes each amount in its account's own sense, so {}; or \
+                     {ADD_COLUMNS}",
+                    distribution::NEEDS_LIST
+                )));
+            }
             (_, false) => {
                 // The reading nearer to balancing names the transaction that stops it.
                 let near = natural
@@ -1510,6 +1670,9 @@ impl Reader<'_> {
         }
         let fix = if report == Report::TransactionList {
             "export the list with the Account column filled on every row"
+        } else if distribution::layout(self.head) {
+            // A sub-account is headed by its last name only: the Account List names its parents.
+            distribution::NEEDS_LIST
         } else {
             "export the whole report, account headings included"
         };
