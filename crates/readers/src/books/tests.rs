@@ -1725,6 +1725,78 @@ fn an_aging_summary_with_no_day_in_its_title_is_refused() {
     );
 }
 
+// The payables agings, invented in QuickBooks' and Xero's layouts: a vendor row each, a vendor's credit (a debit
+// balance) negative on its own row, and Xero's Aged Payables section with its own total row and a Total row naming it.
+const QB_AP: &str = "quickbooks-ap-aging-summary.csv";
+const XERO_AP: &str = "xero-ap-aging-summary.xlsx";
+
+#[test]
+fn a_payables_aging_reads_one_line_per_vendor_and_keeps_a_credit_negative() {
+    let qb = aging(&aging_text(QB_AP));
+    assert_eq!(
+        (qb.system, qb.report),
+        (System::QuickBooks, Report::ApAgingSummary)
+    );
+    assert_eq!(qb.as_of, Some(date!(2026 - 12 - 06)));
+    assert_eq!(qb.aging.len(), 6);
+    assert_eq!(qb.aging.iter().map(|a| a.total_minor).sum::<i64>(), 160_475);
+    let glen = qb
+        .aging
+        .iter()
+        .find(|a| a.customer == "Glen Paper Co.")
+        .unwrap();
+    assert_eq!(
+        (glen.total_minor, glen.buckets[0].1, glen.line),
+        (-2_500, -2_500, 11)
+    );
+    assert_eq!(qb.footer_rows, 1);
+
+    let xero = aging(&aging_text(XERO_AP));
+    assert_eq!(
+        (xero.system, xero.report),
+        (System::Xero, Report::ApAgingSummary)
+    );
+    assert_eq!(xero.as_of, Some(date!(2026 - 12 - 31)));
+    assert_eq!(
+        xero.aging.iter().map(|a| a.line).collect::<Vec<_>>(),
+        (9..=15).collect::<Vec<_>>()
+    );
+    // Aged Payables is a section of the report, not a parent vendor.
+    assert!(xero.aging.iter().all(|a| a.parent.is_none()));
+    assert_eq!(
+        xero.aging.iter().map(|a| a.total_minor).sum::<i64>(),
+        367_705
+    );
+    assert_eq!(xero.aging[6].total_minor, -4_000);
+    assert_eq!(xero.footer_rows, 1);
+    // The receivables agings are still receivables.
+    assert_eq!(
+        aging(&aging_text(XERO_AGING)).report,
+        Report::ArAgingSummary
+    );
+}
+
+#[test]
+fn a_payables_aging_checks_every_total_row() {
+    refused(
+        &planted(QB_AP, "\"$1,604.75\"", "\"$1,604.76\""),
+        "line 12: the report's total row says Total is 1,604.76, but the vendor rows under it add up to 1,604.75",
+    );
+    refused(
+        &planted(XERO_AP, "=SUM(C9:C15)", "=SUM(C9:C14)"),
+        "line 16: the Total Aged Payables row holds the formula =SUM(C9:C14) in its 31 - 60 Days column",
+    );
+    // The report's Total names the section's total row: any other row is refused.
+    refused(
+        &planted(XERO_AP, "=F16", "=F15"),
+        "line 18: the report's total row holds the formula =F15 in its Total column",
+    );
+    refused(
+        &planted(XERO_AP, "Total Aged Payables,", "Total Aged Payable,"),
+        "line 16: the 1 - 30 Days cell of Total Aged Payable is a formula Excel has not calculated",
+    );
+}
+
 // The vendors' own demo-company exports are not in this repository (their terms for redistribution are not checked).
 // Set QUARTER_REAL_EXPORTS to a folder holding them to read them here; without it this test says so and passes.
 #[test]
@@ -1741,6 +1813,20 @@ fn the_real_demo_company_agings_read_when_given() {
         };
         aging(&text)
     };
+    let qb_ap = read_one("quickbooks-sample-ap-aging-summary-2026-12-06.csv");
+    assert_eq!(qb_ap.report, Report::ApAgingSummary);
+    assert_eq!(qb_ap.aging.len(), 5);
+    assert_eq!(
+        qb_ap.aging.iter().map(|a| a.total_minor).sum::<i64>(),
+        160_267
+    );
+    let xero_ap = read_one("xero-demo-us-ap-aging-summary-2026-12-31.xlsx");
+    assert_eq!(xero_ap.report, Report::ApAgingSummary);
+    assert_eq!(xero_ap.aging.len(), 13);
+    assert_eq!(
+        xero_ap.aging.iter().map(|a| a.total_minor).sum::<i64>(),
+        1_029_184
+    );
     let qb = read_one("quickbooks-sample-ar-aging-summary-2026-12-06.csv");
     assert_eq!(qb.aging.len(), 17);
     assert_eq!(qb.aging.iter().map(|a| a.total_minor).sum::<i64>(), 528_152);
