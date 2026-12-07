@@ -36,8 +36,8 @@ enum Command {
         /// Read it as this kind only
         #[arg(long = "as", value_parser = NAMES)]
         kind: Option<String>,
-        /// A QuickBooks general ledger's Account List export, whose Type column gives each account's side; the
-        /// current QuickBooks Online ledger (with a Distribution account column) needs it
+        /// An Account List export, whose Type column gives each account's side; a general ledger that writes each
+        /// amount in its account's own sense (with a Distribution account column) needs it
         #[arg(long)]
         accounts: Option<PathBuf>,
     },
@@ -57,8 +57,8 @@ enum Command {
         /// file it also lists each account's closing balance
         #[arg(long)]
         schema_version: bool,
-        /// A QuickBooks general ledger's Account List export, whose Type column gives each account's side; the
-        /// current QuickBooks Online ledger (with a Distribution account column) needs it
+        /// An Account List export, whose Type column gives each account's side; a general ledger that writes each
+        /// amount in its account's own sense (with a Distribution account column) needs it
         #[arg(long)]
         accounts: Option<PathBuf>,
         // Boxed: ten column options would make every Command as large as this one.
