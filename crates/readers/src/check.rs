@@ -503,7 +503,7 @@ pub fn books_with_accounts(bytes: &[u8], accounts: &books::AccountTypes) -> Valu
         }
         Err(e) => {
             let why = e.to_string();
-            let lines: Vec<usize> = line_of(&why).map(|(_, n)| vec![n]).unwrap_or_default();
+            let lines: Vec<usize> = line_of(&why).map_or_else(Vec::new, |(_, n)| vec![n]);
             json!({"bytes": bytes.len(), "reads_as": [], "refused_by": [{"kind": "books", "why": why}],
                 "problems": [{"why": why, "count": 1, "lines": lines}], "stopped": "the books file is refused"})
         }

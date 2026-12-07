@@ -2198,8 +2198,8 @@ fn the_quickbooks_account_list_reads_its_types_and_checks_its_total() {
 fn a_quickbooks_ledger_in_account_sense_is_refused_without_its_account_list() {
     refused(
         &aging_text(QB_GL_NOW),
-        "it is read only with the Account List: in QuickBooks Online open Reports, run Account List, export it as \
-         CSV, and give it with --accounts FILE",
+        "import the account list first: in QuickBooks Online open Reports, run Account List, export it as CSV, and \
+         give it with --accounts FILE",
     );
 }
 

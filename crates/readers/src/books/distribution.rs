@@ -25,9 +25,8 @@ use super::{
 use crate::Error;
 use crate::places;
 
-pub(super) const NEEDS_LIST: &str = "this QuickBooks general ledger writes each amount in its account's own sense, so \
-     it is read only with the Account List: in QuickBooks Online open Reports, run Account List, export it as CSV, and \
-     give it with --accounts FILE";
+pub(super) const NEEDS_LIST: &str = "import the account list first: in QuickBooks Online open Reports, run Account \
+     List, export it as CSV, and give it with --accounts FILE";
 
 // Each QuickBooks Online account Type and the side its balance sits on: 1 debit, -1 credit.
 const TYPE_SIDES: &[(&str, i64)] = &[

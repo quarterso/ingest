@@ -1520,7 +1520,11 @@ impl Reader<'_> {
             // QuickBooks Online's current ledger writes each amount in its account's own sense: with no types, name the
             // Account List export it needs rather than a transaction.
             (_, false) if natural.is_none() && distribution::layout(self.head) => {
-                return Err(refuse(distribution::NEEDS_LIST));
+                return Err(refuse(format!(
+                    "this QuickBooks general ledger writes each amount in its account's own sense, so {}; or \
+                     {ADD_COLUMNS}",
+                    distribution::NEEDS_LIST
+                )));
             }
             (_, false) => {
                 // The reading nearer to balancing names the transaction that stops it.
@@ -1567,6 +1571,9 @@ impl Reader<'_> {
         }
         let fix = if report == Report::TransactionList {
             "export the list with the Account column filled on every row"
+        } else if distribution::layout(self.head) {
+            // A sub-account is headed by its last name only: the Account List names its parents.
+            distribution::NEEDS_LIST
         } else {
             "export the whole report, account headings included"
         };
