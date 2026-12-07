@@ -122,6 +122,9 @@ impl CsvArgs {
 pub struct Read {
     pub lines: Vec<Value>,
     pub statements: Vec<Value>,
+    // What the whole read says beside its records, printed on the contract line: for a Xero Account Transactions
+    // report, how many lines are paired into entries and how many are single. Null for every other kind.
+    pub summary: Value,
 }
 
 // Each record with its line; a ledger line cites the first row of its entry that posts to its account.
@@ -140,6 +143,7 @@ fn rows_only(lines: Vec<readers::csv::Line>) -> Read {
             .map(|l| json!({"line": l.at, "record": l.record}))
             .collect(),
         statements: Vec::new(),
+        summary: Value::Null,
     }
 }
 
@@ -188,6 +192,7 @@ fn read_bank_csv(bytes: &[u8], given: &CsvArgs) -> Result<Read, Error> {
     Ok(Read {
         lines,
         statements: Vec::new(),
+        summary: Value::Null,
     })
 }
 
@@ -218,7 +223,11 @@ pub fn read_file(
                     v
                 })
                 .collect();
-            return Ok(Read { lines, statements });
+            return Ok(Read {
+                lines,
+                statements,
+                summary: Value::Null,
+            });
         }
         Kind::BankCsv => return read_bank_csv(bytes, given),
         Kind::Stripe => processor::read(bytes, today, &processor::Zone::named(None)?)?.lines,
@@ -270,18 +279,13 @@ pub fn read_file(
                     })
                     .collect()
             } else {
-                book.postings
-                    .into_iter()
-                    .map(|p| {
-                        json!({"line": p.line, "record": {"type": "ledger_line", "entry": p.entry,
-                            "day": p.day.to_string(), "account": p.account, "amount_minor": p.amount_minor,
-                            "currency": book.currency, "party": p.party, "transaction_type": p.kind}})
-                    })
-                    .collect()
+                ledger(&book)
             };
+            let summary = basis_counts(&book);
             return Ok(Read {
                 lines,
                 statements: Vec::new(),
+                summary,
             });
         }
         Kind::StripeEvents => return Ok(rows_only(readers::events::events(bytes)?)),
@@ -299,7 +303,43 @@ pub fn read_file(
             .map(|l| json!({"line": l.at, "record": l.record}))
             .collect(),
         statements: Vec::new(),
+        summary: Value::Null,
     })
+}
+
+// A ledger's lines, and the opening balances an Account Transactions report states (never ledger lines), in row
+// order. A line whose entry the reader had to work out says how: entry_basis "paired" or "single".
+fn ledger(book: &books::Book) -> Vec<Value> {
+    let mut out: Vec<Value> = book
+        .postings
+        .iter()
+        .map(|p| {
+            let mut record = json!({"type": "ledger_line", "entry": p.entry, "day": p.day.to_string(),
+                "account": p.account, "amount_minor": p.amount_minor, "currency": book.currency, "party": p.party,
+                "transaction_type": p.kind});
+            if let Some(basis) = p.basis {
+                record["entry_basis"] = basis.into();
+            }
+            json!({"line": p.line, "record": record})
+        })
+        .collect();
+    if let Some(day) = book.opening_as_of {
+        out.extend(book.openings.iter().map(|o| {
+            json!({"line": o.line, "record": {"type": "opening_balance_line", "account": o.account,
+                "balance_minor": o.balance_minor, "as_of": day.to_string(), "currency": book.currency}})
+        }));
+        out.sort_by_key(|v| v["line"].as_u64());
+    }
+    out
+}
+
+// How many lines are paired into entries and how many single, when the reader had to work entries out.
+pub fn basis_counts(book: &books::Book) -> Value {
+    let count = |b: &str| book.postings.iter().filter(|p| p.basis == Some(b)).count();
+    if book.postings.iter().all(|p| p.basis.is_none()) {
+        return Value::Null;
+    }
+    json!({"entries": {"paired": count("paired"), "single": count("single")}})
 }
 
 // Every string masked as Quarter masks text a model sees: `schema::mask` first (long digit runs and card numbers),
@@ -518,6 +558,45 @@ mod tests {
             (&sales["record"]["side"], &sales["record"]["as_of"]),
             (&json!("credit"), &json!("2026-10-31"))
         );
+    }
+
+    #[test]
+    fn account_transactions_give_ledger_lines_with_their_basis_and_opening_balances() {
+        let got = books("xero-account-transactions.xlsx");
+        assert_eq!(got.len(), 15);
+        assert_eq!(
+            got[0],
+            json!({"line": 8, "record": {"type": "opening_balance_line", "account": "Operating Account",
+                "balance_minor": 500_000, "as_of": "2026-09-30", "currency": "USD"}})
+        );
+        assert_eq!(
+            got[1],
+            json!({"line": 9, "record": {"type": "ledger_line", "entry": "pair-9-38", "day": "2026-10-06",
+                "account": "Operating Account", "amount_minor": -120_000, "currency": "USD",
+                "party": "Harbor Lane Properties", "transaction_type": null, "entry_basis": "paired"}})
+        );
+        let basis = |b: &str| {
+            got.iter()
+                .filter(|v| v["record"]["entry_basis"] == b)
+                .count()
+        };
+        assert_eq!((basis("paired"), basis("single")), (8, 4));
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/books/xero-account-transactions.xlsx");
+        let bytes = crate::bytes_of(&path).unwrap();
+        let today = time::macros::date!(2026 - 12 - 02);
+        let read = read_file(Kind::Books, &bytes, today, &[0; 32], &CsvArgs::default()).unwrap();
+        assert_eq!(read.summary, json!({"entries": {"paired": 8, "single": 4}}));
+        let out = checked(&bytes, None, today);
+        assert_eq!(out["reads_as"][0]["records"], 15);
+        assert_eq!(out["entries"], json!({"paired": 8, "single": 4}));
+        assert_eq!(
+            out["notes"][0],
+            "entries are paired from Related account, not from a transaction id: 8 rows paired, 4 single"
+        );
+        // Every other ledger names no basis.
+        let gl = books("quickbooks-general-ledger.csv");
+        assert!(gl.iter().all(|v| v["record"].get("entry_basis").is_none()));
     }
 
     #[test]

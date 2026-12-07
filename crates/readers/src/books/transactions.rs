@@ -1,0 +1,421 @@
+// SPDX-License-Identifier: Apache-2.0
+// Xero's Account Transactions report: each account's lines for a period, as ledger_line records.
+//
+// The report heads each account "090 - Checking Account". A balance-sheet account opens with an Opening Balance row and
+// ends with a Closing Balance row; an income or expense account has neither. Each account ends with a Total row of SUM
+// formulas over its lines (or one cell, when it has one line), and the report ends with a Total row adding the
+// accounts' Total rows. An account with no lines in the period shows one "No transactions within this period" row of
+// zeros, counted and skipped.
+//
+// The Opening Balance row is never a ledger line: it reads as the account's opening balance, as of the day before the
+// period. Each account is checked: its lines must add up to its Total row, and its opening plus its lines to its
+// stated Closing Balance, or the file is refused naming the account. The Date column holds Excel day numbers with no
+// date format (46301 is 2026-10-06); in this report only, a whole day number reads as that day, and nothing else does.
+//
+// The report has no transaction id and no transaction type, so each line's `transaction_type` is null. Two rows share
+// an entry only when they pair exactly: the same day, Contact and Reference, opposite amounts, and each row's Related
+// account naming the other row's account, with exactly one such partner each. Such a pair's lines carry
+// entry_basis "paired". Every other row is its own entry, with entry_basis "single": a real line whose partner is
+// unknown, not a complete entry.
+
+use std::collections::{BTreeMap, HashMap};
+
+use time::{Date, Duration, Month};
+
+use super::aging::{letters, referenced, summed};
+use super::{Book, Opening, Posting, Reader, Rows, cell, major, named, stated};
+use crate::Error;
+use crate::csv::{amount, at, refuse};
+use crate::places;
+
+const NOTHING: &str = "no transactions within this period";
+// The columns, by place in the exact header the report is known by.
+const DATE: usize = 0;
+const CONTACT: usize = 1;
+const REFERENCE: usize = 3;
+const DEBIT: usize = 5;
+const CREDIT: usize = 6;
+const RELATED: usize = 8;
+
+// One line, before its entry is known.
+struct Line {
+    line: usize,
+    day: Date,
+    account: String,
+    contact: String,
+    reference: String,
+    related: String,
+    amount: i64,
+}
+
+// One account's part of the report.
+struct Part {
+    heading: String,
+    account: String,
+    opening: Option<(i64, usize)>,
+    // The first and last of its lines, its lines' debits and credits, and its zero rows.
+    span: Option<(usize, usize)>,
+    debits: i64,
+    credits: i64,
+    zero: Vec<usize>,
+    total: Option<usize>,
+}
+
+// "090 - Checking Account" names the account Checking Account; None for any other text.
+fn heading(text: &str) -> Option<String> {
+    let (code, name) = text.split_once(" - ")?;
+    (!code.is_empty() && !code.contains(' ') && !name.trim().is_empty())
+        .then(|| name.trim().to_owned())
+}
+
+// A whole Excel day number in the 1900 date system, as the report writes its dates.
+fn day_number(text: &str) -> Option<Date> {
+    let n: i64 = text
+        .trim()
+        .parse()
+        .ok()
+        .filter(|n| (61..=2_958_465).contains(n))?;
+    Date::from_calendar_date(1899, Month::December, 30)
+        .ok()?
+        .checked_add(Duration::days(n))
+}
+
+impl Reader<'_> {
+    fn cash(&self, text: &str, line: usize) -> Result<i64, Error> {
+        if text.is_empty() {
+            return Ok(0);
+        }
+        amount(text, Some(','), '.', places(&self.currency))
+            .ok_or_else(|| at(line, "a debit or credit is not an amount Quarter can read"))
+    }
+
+    fn told(&self, minor: i64) -> String {
+        let text = major(u128::from(minor.unsigned_abs()), places(&self.currency));
+        if minor < 0 { format!("-{text}") } else { text }
+    }
+
+    // An account's Total row: its debit and credit each the lines' sum, as a SUM over exactly its lines, one cell
+    // naming its one line (or its one zero row), or a stated amount.
+    fn part_total(&self, line: usize, row: &[String], part: &Part) -> Result<(), Error> {
+        for (col, want, side) in [
+            (DEBIT, part.debits, "debit"),
+            (CREDIT, part.credits, "credit"),
+        ] {
+            let text = cell(row, Some(col));
+            let ok = if let Some(f) = text.strip_prefix('=') {
+                let one = match (part.span, part.zero.as_slice()) {
+                    (Some((a, b)), _) if a == b => Some(a),
+                    (None, [z]) => Some(*z),
+                    _ => None,
+                };
+                summed(f, col) == part.span || (one.is_some() && referenced(f, col) == one)
+            } else {
+                self.cash(text, line)? == want
+            };
+            if !ok {
+                return Err(at(
+                    line,
+                    &format!(
+                        "the Total row of {} says its {side}s are {text}, which is not what its lines add up to ({})",
+                        crate::mask(&part.heading),
+                        self.told(want)
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    // The report: each account's lines as postings, its opening balance, and every total checked.
+    pub(super) fn account_transactions(&self, all: &Rows, book: &mut Book) -> Result<(), Error> {
+        let mut lines: Vec<Line> = Vec::new();
+        let mut parts: Vec<Part> = Vec::new();
+        let mut zero_rows = 0;
+        let mut ended: Option<usize> = None;
+        for (line, row) in all {
+            let line = *line;
+            let first = cell(row, Some(DATE));
+            let filled = row.iter().any(|c| !c.trim().is_empty());
+            if !filled {
+                continue;
+            }
+            if let Some(end) = ended {
+                return Err(at(
+                    line,
+                    &format!("a row comes after the report's Total on line {end}"),
+                ));
+            }
+            if first.eq_ignore_ascii_case("total") {
+                self.report_total(line, row, &parts)?;
+                ended = Some(line);
+                continue;
+            }
+            let others = row.iter().skip(1).any(|c| !c.trim().is_empty());
+            if let Some(account) = heading(first).filter(|_| !others) {
+                if let Some(open) = parts.last().filter(|p| p.total.is_none()) {
+                    return Err(at(
+                        line,
+                        &format!(
+                            "the account {} above has no Total row",
+                            crate::mask(&open.heading)
+                        ),
+                    ));
+                }
+                parts.push(Part {
+                    heading: first.to_owned(),
+                    account,
+                    opening: None,
+                    span: None,
+                    debits: 0,
+                    credits: 0,
+                    zero: Vec::new(),
+                    total: None,
+                });
+                continue;
+            }
+            let Some(part) = parts.last_mut() else {
+                return Err(at(line, "the row comes before any account heading"));
+            };
+            let (dr, cr) = (
+                self.cash(cell(row, Some(DEBIT)), line)?,
+                self.cash(cell(row, Some(CREDIT)), line)?,
+            );
+            let net = dr
+                .checked_sub(cr)
+                .ok_or_else(|| at(line, "the amount is too large"))?;
+            let name = crate::mask(&part.heading);
+            if part.total.is_some() {
+                if first.eq_ignore_ascii_case("closing balance") {
+                    let want = part.opening.map_or(0, |(o, _)| o) + part.debits - part.credits;
+                    if net != want {
+                        return Err(at(
+                            line,
+                            &format!(
+                                "the Closing Balance of {name} is {}, but its opening and its lines come to {}",
+                                self.told(net),
+                                self.told(want)
+                            ),
+                        ));
+                    }
+                    continue;
+                }
+                return Err(at(
+                    line,
+                    &format!("a row comes after the Total row of {name}"),
+                ));
+            }
+            if first.eq_ignore_ascii_case("opening balance") {
+                if part.opening.is_some() || part.span.is_some() {
+                    return Err(at(
+                        line,
+                        &format!("the Opening Balance of {name} is not its first row"),
+                    ));
+                }
+                part.opening = Some((net, line));
+                continue;
+            }
+            if first
+                .strip_prefix("Total ")
+                .is_some_and(|h| h == part.heading)
+            {
+                self.part_total(line, row, part)?;
+                part.total = Some(line);
+                continue;
+            }
+            if first.is_empty()
+                && cell(row, Some(2)).eq_ignore_ascii_case(NOTHING)
+                && net == 0
+                && dr == 0
+            {
+                part.zero.push(line);
+                zero_rows += 1;
+                continue;
+            }
+            let Some(day) = day_number(first) else {
+                return Err(at(
+                    line,
+                    &format!(
+                        "the row under {name} is not a line, a total or a balance Quarter knows: its Date is not a \
+                         day number"
+                    ),
+                ));
+            };
+            part.span = Some(part.span.map_or((line, line), |(a, _)| (a, line)));
+            part.debits = part
+                .debits
+                .checked_add(dr)
+                .ok_or_else(|| at(line, "too large"))?;
+            part.credits = part
+                .credits
+                .checked_add(cr)
+                .ok_or_else(|| at(line, "too large"))?;
+            lines.push(Line {
+                line,
+                day,
+                account: part.account.clone(),
+                contact: cell(row, Some(CONTACT)).to_owned(),
+                reference: cell(row, Some(REFERENCE)).to_owned(),
+                related: heading(cell(row, Some(RELATED))).unwrap_or_default(),
+                amount: net,
+            });
+        }
+        if ended.is_none() {
+            return Err(refuse(
+                "no Total row ends the report, so Quarter cannot tell the file is whole; export the full report again",
+            ));
+        }
+        if lines.is_empty() {
+            return Err(refuse("the report holds no transaction line"));
+        }
+        self.carry(book, &parts, lines, zero_rows)
+    }
+
+    // The report's own Total: each of debit and credit a SUM naming exactly every account's Total row, or stated
+    // equal to all the lines.
+    fn report_total(&self, line: usize, row: &[String], parts: &[Part]) -> Result<(), Error> {
+        if let Some(open) = parts.last().filter(|p| p.total.is_none()) {
+            return Err(at(
+                line,
+                &format!(
+                    "the account {} has no Total row",
+                    crate::mask(&open.heading)
+                ),
+            ));
+        }
+        let totals: Vec<usize> = parts.iter().filter_map(|p| p.total).collect();
+        for (col, side) in [(DEBIT, "debit"), (CREDIT, "credit")] {
+            let text = cell(row, Some(col));
+            let ok = if let Some(f) = text.strip_prefix('=') {
+                let own = letters(col);
+                let named: Option<Vec<usize>> = f
+                    .trim()
+                    .to_ascii_uppercase()
+                    .strip_prefix("SUM(")
+                    .and_then(|f| f.strip_suffix(')'))
+                    .map(|list| {
+                        list.split(',')
+                            .map(|r| {
+                                r.trim()
+                                    .strip_prefix(own.as_str())
+                                    .and_then(|n| n.parse().ok())
+                            })
+                            .collect::<Option<Vec<usize>>>()
+                    })
+                    .flatten();
+                named.is_some_and(|mut n| {
+                    n.sort_unstable();
+                    n == totals
+                })
+            } else {
+                // A stated total is every account's lines' debits (or credits) as written.
+                let want: i64 = parts
+                    .iter()
+                    .map(|p| if col == DEBIT { p.debits } else { p.credits })
+                    .sum();
+                self.cash(text, line)? == want
+            };
+            if !ok {
+                return Err(at(
+                    line,
+                    &format!(
+                        "the report's Total says its {side}s are {text}, which is not every account's Total row"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    // The lines as postings, each paired or single, and the openings as of the day before the period.
+    fn carry(
+        &self,
+        book: &mut Book,
+        parts: &[Part],
+        lines: Vec<Line>,
+        zero_rows: usize,
+    ) -> Result<(), Error> {
+        let partners = pairs(&lines);
+        let paired = partners.iter().filter(|p| p.is_some()).count();
+        for (i, l) in lines.iter().enumerate() {
+            let (entry, basis) = match partners[i] {
+                Some(j) => {
+                    let (a, b) = (l.line.min(lines[j].line), l.line.max(lines[j].line));
+                    (format!("pair-{a}-{b}"), "paired")
+                }
+                None => (format!("row-{}", l.line), "single"),
+            };
+            book.postings.push(Posting {
+                entry,
+                day: l.day,
+                account: l.account.clone(),
+                amount_minor: l.amount,
+                line: l.line,
+                party: named(&l.contact),
+                kind: None,
+                basis: Some(basis),
+            });
+        }
+        let days = lines.iter().map(|l| l.day);
+        book.span = days.clone().min().zip(days.max());
+        book.openings = parts
+            .iter()
+            .filter_map(|p| {
+                p.opening.map(|(balance_minor, line)| Opening {
+                    account: p.account.clone(),
+                    balance_minor,
+                    line,
+                })
+            })
+            .collect();
+        if !book.openings.is_empty() {
+            let (from, _) = stated(self.head.title).ok_or_else(|| {
+                refuse("the report's title does not say its period, so its opening balances have no day")
+            })?;
+            book.opening_as_of = from.previous_day();
+        }
+        book.notes.push(format!(
+            "entries are paired from Related account, not from a transaction id: {paired} rows paired, {} single",
+            lines.len() - paired
+        ));
+        if zero_rows > 0 {
+            book.notes.push(format!(
+                "{zero_rows} row(s) say there were no transactions within the period"
+            ));
+        }
+        Ok(())
+    }
+}
+
+// Each line's exact partner, if it has exactly one and is that partner's only one.
+fn pairs(lines: &[Line]) -> Vec<Option<usize>> {
+    let mut by: BTreeMap<(Date, &str, &str), Vec<usize>> = BTreeMap::new();
+    for (i, l) in lines.iter().enumerate() {
+        by.entry((l.day, &l.contact, &l.reference))
+            .or_default()
+            .push(i);
+    }
+    let fits = |a: &Line, b: &Line| {
+        a.amount == -b.amount
+            && a.amount != 0
+            && a.account != b.account
+            && a.related == b.account
+            && b.related == a.account
+    };
+    let mut candidates: HashMap<usize, Vec<usize>> = HashMap::new();
+    for same in by.values() {
+        for &i in same {
+            let found: Vec<usize> = same
+                .iter()
+                .copied()
+                .filter(|&j| j != i && fits(&lines[i], &lines[j]))
+                .collect();
+            candidates.insert(i, found);
+        }
+    }
+    (0..lines.len())
+        .map(|i| match candidates.get(&i).map(Vec::as_slice) {
+            Some([j]) if candidates.get(j).map(Vec::as_slice) == Some(&[i]) => Some(*j),
+            _ => None,
+        })
+        .collect()
+}

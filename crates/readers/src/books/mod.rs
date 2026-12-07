@@ -16,6 +16,7 @@ mod aging;
 mod quickbooks;
 #[cfg(test)]
 mod tests;
+mod transactions;
 mod xero;
 
 const HEADER_ROWS: usize = 10;
@@ -74,6 +75,7 @@ pub enum Report {
     AccountList,
     ArAgingSummary,
     ApAgingSummary,
+    AccountTransactions,
 }
 
 impl Report {
@@ -86,6 +88,7 @@ impl Report {
             Report::AccountList => "account_list",
             Report::ArAgingSummary => "ar_aging_summary",
             Report::ApAgingSummary => "ap_aging_summary",
+            Report::AccountTransactions => "account_transactions",
         }
     }
 }
@@ -146,6 +149,17 @@ pub struct Posting {
     // The name on the entry's first row (a vendor, a customer), and its transaction type as the export writes it.
     pub party: Option<String>,
     pub kind: Option<String>,
+    // How the line came to its entry, where the reader had to work it out: "paired" when it pairs exactly with one
+    // other row, "single" when its partner is unknown (a real line, not a complete entry). None for every other reader.
+    pub basis: Option<&'static str>,
+}
+
+// An account's balance on the day before a ledger's period, as the export states it: never a ledger line.
+pub struct Opening {
+    pub account: String,
+    // Debits positive, credits negative.
+    pub balance_minor: i64,
+    pub line: usize,
 }
 
 // How a ledger's amounts were read, and why.
@@ -212,6 +226,9 @@ pub struct Book {
     // A trial balance's debits less its credits: not 0 when the books themselves are out of balance. A finding about
     // the books, read and carried, never a refusal.
     pub out_of_balance_minor: i64,
+    // A ledger's opening balances and the day they stand at, the day before its period.
+    pub openings: Vec<Opening>,
+    pub opening_as_of: Option<Date>,
     entries: Vec<Entry>,
 }
 
@@ -1136,6 +1153,8 @@ impl Reader<'_> {
             footer_rows,
             notes: Vec::new(),
             out_of_balance_minor: 0,
+            openings: Vec::new(),
+            opening_as_of: None,
             entries: Vec::new(),
         };
         match report {
@@ -1191,6 +1210,10 @@ impl Reader<'_> {
             }
             Report::TrialBalance => self.trial_balance(&mut book, rows, all, footer_rows)?,
             Report::AccountList => (book.accounts, book.footer_rows) = self.list(rows, footer_rows),
+            Report::AccountTransactions => {
+                self.account_transactions(all, &mut book)?;
+                return Ok(book);
+            }
             Report::ArAgingSummary | Report::ApAgingSummary => {
                 book.as_of = Some(aging_day(self.head.title)?);
                 let noun = if report == Report::ApAgingSummary {
@@ -1546,6 +1569,7 @@ impl Reader<'_> {
                     line: t.rows[account],
                     party: party.clone(),
                     kind: kind.clone(),
+                    basis: None,
                 }));
             }
             let Some(&(_, kind, flow)) = typed else {

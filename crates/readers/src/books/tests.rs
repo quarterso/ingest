@@ -1962,3 +1962,142 @@ fn the_real_xero_us_trial_balance_reads_when_given() {
         .sum();
     assert_eq!(debits, 5_553_210);
 }
+
+// Xero's Account Transactions report, invented in its layout: each account's lines, opening and closing balances,
+// Total rows of SUM formulas, Excel day numbers for dates, and planted pairs, a decoy and an ambiguous payment.
+const XERO_AT: &str = "xero-account-transactions.xlsx";
+
+fn basis(b: &Book, line: usize) -> (&str, Option<&str>) {
+    let p = b.postings.iter().find(|p| p.line == line).unwrap();
+    (p.entry.as_str(), p.basis)
+}
+
+#[test]
+fn a_xero_account_transactions_report_reads_its_lines_and_opening_balances() {
+    let b = aging(&aging_text(XERO_AT));
+    assert_eq!(
+        (b.system, b.report),
+        (System::Xero, Report::AccountTransactions)
+    );
+    assert_eq!(b.postings.len(), 12);
+    let rent = b.postings.iter().find(|p| p.line == 38).unwrap();
+    assert_eq!(
+        (
+            rent.day,
+            rent.account.as_str(),
+            rent.amount_minor,
+            rent.party.as_deref(),
+            rent.kind.as_deref()
+        ),
+        (
+            date!(2026 - 10 - 06),
+            "Rent",
+            120_000,
+            Some("Harbor Lane Properties"),
+            None
+        )
+    );
+    // Opening balances are never ledger lines: they stand at the day before the period.
+    assert_eq!(b.opening_as_of, Some(date!(2026 - 09 - 30)));
+    let openings: Vec<(&str, i64, usize)> = b
+        .openings
+        .iter()
+        .map(|o| (o.account.as_str(), o.balance_minor, o.line))
+        .collect();
+    assert_eq!(
+        openings,
+        [
+            ("Operating Account", 500_000, 8),
+            ("Trade Debtors", 80_000, 18),
+            ("Historical Adjustment", -90_000, 27)
+        ]
+    );
+    assert_eq!(b.span, Some((date!(2026 - 10 - 06), date!(2026 - 10 - 15))));
+    assert_eq!(
+        b.notes,
+        [
+            "entries are paired from Related account, not from a transaction id: 8 rows paired, 4 single",
+            "1 row(s) say there were no transactions within the period"
+        ]
+    );
+}
+
+#[test]
+fn account_transactions_pair_rows_only_when_each_names_the_other() {
+    let b = aging(&aging_text(XERO_AT));
+    // The rent payment and the rent expense name each other's account: one entry.
+    assert_eq!(basis(&b, 9), ("pair-9-38", Some("paired")));
+    assert_eq!(basis(&b, 38), ("pair-9-38", Some("paired")));
+    assert_eq!(basis(&b, 13), ("pair-13-21", Some("paired")));
+    assert_eq!(basis(&b, 22), ("pair-22-34", Some("paired")));
+    // Birch Studio's cash sale pairs with the sale; the decoy in Trade Debtors has the same day, contact, reference
+    // and amount, but names the bank while the bank's row names the sale, so it stays single.
+    assert_eq!(basis(&b, 12), ("pair-12-33", Some("paired")));
+    assert_eq!(basis(&b, 20), ("row-20", Some("single")));
+    // Two identical payments could each pair with one receipt: none pairs.
+    for line in [10, 11, 19] {
+        assert_eq!(
+            basis(&b, line),
+            (format!("row-{line}").as_str(), Some("single"))
+        );
+    }
+}
+
+#[test]
+fn account_transactions_check_every_total_and_closing_balance() {
+    refused(
+        &planted(XERO_AT, "0,5050,0", "0,5051,0"),
+        "line 15: the Closing Balance of 091 - Operating Account is 5,051.00, but its opening and its lines come to \
+         5,050.00",
+    );
+    refused(
+        &planted(XERO_AT, "=SUM(F9:F13)", "=SUM(F9:F12)"),
+        "line 14: the Total row of 091 - Operating Account says its debits are =SUM(F9:F12), which is not what its \
+         lines add up to (1,250.00)",
+    );
+    refused(
+        &planted(
+            XERO_AT,
+            "=SUM(G14,G23,G29,G35,G39)",
+            "=SUM(G14,G23,G29,G35)",
+        ),
+        "line 41: the report's Total says its credits are =SUM(G14,G23,G29,G35), which is not every account's Total \
+         row",
+    );
+    refused(
+        &planted(
+            XERO_AT,
+            "46305,Cedar Florist,Payment: Cedar Florist,INV-0103,200",
+            "2026-10-10,Cedar Florist,Payment: Cedar Florist,INV-0103,200",
+        ),
+        "line 13: the row under 091 - Operating Account is not a line, a total or a balance Quarter knows: its Date \
+         is not a day number",
+    );
+}
+
+// The vendor's own export, read only when QUARTER_REAL_EXPORTS names the folder holding it; never in this repository.
+#[test]
+fn the_real_xero_account_transactions_read_when_given() {
+    let Ok(dir) = std::env::var("QUARTER_REAL_EXPORTS") else {
+        eprintln!("skipped: set QUARTER_REAL_EXPORTS to the folder of real demo-company exports");
+        return;
+    };
+    let bytes = std::fs::read(format!(
+        "{dir}/xero-demo-us-account-transactions-2026-10-01-to-2026-12-31.xlsx"
+    ))
+    .unwrap();
+    let b = aging(&String::from_utf8(crate::xlsx::to_csv(&bytes).unwrap().unwrap()).unwrap());
+    assert_eq!(b.report, Report::AccountTransactions);
+    assert_eq!(b.postings.len(), 304);
+    assert_eq!(b.postings.iter().map(|p| p.amount_minor).sum::<i64>(), 0);
+    let accounts: BTreeSet<&str> = b.postings.iter().map(|p| p.account.as_str()).collect();
+    assert_eq!(accounts.len(), 29);
+    assert_eq!(b.openings.len(), 12);
+    assert_eq!(b.opening_as_of, Some(date!(2026 - 09 - 30)));
+    let paired = b
+        .postings
+        .iter()
+        .filter(|p| p.basis == Some("paired"))
+        .count();
+    assert_eq!((paired, b.postings.len() - paired), (168, 136));
+}

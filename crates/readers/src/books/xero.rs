@@ -38,7 +38,28 @@ pub(super) const DIALECT: Dialect = Dialect {
 // How a US Xero report's title names its day, as As of December 31, 2026.
 pub(super) const US_AS_OF: (&str, &str) = ("as of ", "%B %d, %Y");
 
+// Xero's Account Transactions report, known by its title and its exact header.
+const ACCOUNT_TRANSACTIONS: &[&str] = &[
+    "date",
+    "contact",
+    "description",
+    "reference",
+    "gross",
+    "debit",
+    "credit",
+    "running balance",
+    "related account",
+];
+
 fn detect(h: &Head) -> Option<Report> {
+    let filled = h
+        .cells
+        .iter()
+        .rposition(|c| !c.is_empty())
+        .map_or(0, |i| i + 1);
+    if h.title.contains("account transactions") && h.cells[..filled] == *ACCOUNT_TRANSACTIONS {
+        return Some(Report::AccountTransactions);
+    }
     if super::aging::xero(h) {
         return Some(Report::ArAgingSummary);
     }

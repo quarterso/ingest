@@ -152,6 +152,11 @@ fn run(cli: Cli) -> Result<(), String> {
                 if !got.statements.is_empty() {
                     head["statements"] = got.statements.into();
                 }
+                if let Some(summary) = got.summary.as_object() {
+                    for (k, v) in summary {
+                        head[k] = v.clone();
+                    }
+                }
                 println!("{head}");
             }
             for mut r in got.lines {
