@@ -295,6 +295,27 @@ fn statement(rs: &Node, from: &str, out: &mut Out) -> Result<(), Error> {
         };
         out.push(&own, e)?;
     }
-    out.statement(number, currency, closing);
+    // DTSTART and DTEND, as the file writes them: the days its transaction list covers.
+    let on = |tag: &str| {
+        rs.text(&["BANKTRANLIST", tag])
+            .and_then(|t| t.get(..8))
+            .filter(|d| digits(d))
+            .and_then(|d| day(&format!("{}-{}-{}", &d[..4], &d[4..6], &d[6..])))
+    };
+    let coverage = match (on("DTSTART"), on("DTEND")) {
+        (Some(from), Some(through)) if from <= through => Some(super::Coverage {
+            from,
+            through,
+            source: "OFX DTSTART and DTEND",
+        }),
+        (None, None) => None,
+        _ => {
+            return Err(out.at(
+                rs.at,
+                "DTSTART and DTEND do not give a period that reads as YYYYMMDD dates",
+            ));
+        }
+    };
+    out.statement(number, currency, closing, coverage);
     Ok(())
 }

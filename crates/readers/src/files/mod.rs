@@ -49,6 +49,18 @@ pub struct Account {
     pub account: String,
     pub currency: String,
     pub closing_minor: Option<i64>,
+    // The days the statement covers, as the file states them: OFX DTSTART and DTEND, camt.053 FrToDt, or BAI2's
+    // as-of date (one day). None when the file states none. A statement with no lines in its coverage is a quiet
+    // account; lines that stop before its end are a partial statement.
+    pub coverage: Option<Coverage>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Coverage {
+    pub from: Date,
+    pub through: Date,
+    // Where the days come from, as said to the caller.
+    pub source: &'static str,
 }
 
 pub struct File {
@@ -252,11 +264,18 @@ impl<'a> Out<'a> {
             .ok_or_else(|| self.at(line, "the account number is empty"))
     }
 
-    fn statement(&mut self, account: &str, currency: &str, closing_minor: Option<i64>) {
+    fn statement(
+        &mut self,
+        account: &str,
+        currency: &str,
+        closing_minor: Option<i64>,
+        coverage: Option<Coverage>,
+    ) {
         self.accounts.push(Account {
             account: shown(account),
             currency: currency.into(),
             closing_minor,
+            coverage,
         });
     }
 

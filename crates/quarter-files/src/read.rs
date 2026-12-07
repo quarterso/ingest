@@ -87,6 +87,10 @@ pub struct CsvArgs {
     /// A bank CSV's currency where no column names one, a 3-letter ISO 4217 code [default: USD]
     #[arg(long, value_name = "CODE")]
     pub currency: Option<String>,
+    /// The last day a bank CSV covers, YYYY-MM-DD: a CSV states no period, so without it the coverage is its first
+    /// and last line's days
+    #[arg(long, value_name = "DATE")]
+    pub through: Option<String>,
     /// Read a single amount column so a positive amount is a charge, money out (for a card export that writes
     /// charges positive and carries no debit/credit or Type column)
     #[arg(long, conflicts_with = "charges_negative")]
@@ -109,6 +113,7 @@ impl CsvArgs {
             &self.id,
             &self.currency_column,
             &self.currency,
+            &self.through,
         ]
         .iter()
         .any(|v| v.is_some())
@@ -173,6 +178,7 @@ fn read_bank_csv(bytes: &[u8], given: &CsvArgs) -> Result<Read, Error> {
         ..COLUMNS
     };
     let s = csv::read(bytes, &columns)?;
+    let coverage = csv_coverage(&s.lines, given.through.as_deref())?;
     let balances: std::collections::HashMap<usize, i64> = s.balances.iter().copied().collect();
     let read_as = s.date_format;
     let lines = s
@@ -192,8 +198,35 @@ fn read_bank_csv(bytes: &[u8], given: &CsvArgs) -> Result<Read, Error> {
     Ok(Read {
         lines,
         statements: Vec::new(),
-        summary: Value::Null,
+        summary: json!({"coverage": coverage}),
     })
+}
+
+// A bank CSV states no period. Its coverage is the first and last line's days, said to be from the lines; with
+// --through the person states the last day it covers, which may not be before its last line.
+fn csv_coverage(lines: &[csv::Line], through: Option<&str>) -> Result<Value, Error> {
+    let days: Vec<&str> = lines
+        .iter()
+        .filter_map(|l| l.record["occurred_at"].as_str())
+        .map(|d| d.get(..10).unwrap_or(d))
+        .collect();
+    let (Some(first), Some(last)) = (days.iter().min(), days.iter().max()) else {
+        return Ok(Value::Null);
+    };
+    let Some(through) = through else {
+        return Ok(json!({"from": first, "through": last, "source": "from the lines"}));
+    };
+    let stated = time::Date::parse(
+        through,
+        time::macros::format_description!("[year]-[month]-[day]"),
+    )
+    .map_err(|_| Error::Csv("--through must be a day written YYYY-MM-DD".into()))?;
+    if stated.to_string().as_str() < *last {
+        return Err(Error::Csv(format!(
+            "--through {stated} is before the statement's last line, on {last}"
+        )));
+    }
+    Ok(json!({"from": first, "through": stated.to_string(), "source": "first line to --through"}))
 }
 
 pub fn read_file(
@@ -210,7 +243,14 @@ pub fn read_file(
             let statements = f
                 .accounts
                 .iter()
-                .map(|a| json!({"account": a.account, "currency": a.currency, "closing_minor": a.closing_minor}))
+                .map(|a| {
+                    let mut v = json!({"account": a.account, "currency": a.currency, "closing_minor": a.closing_minor});
+                    // The days the statement covers, as the file states them; null when it states none.
+                    v["coverage"] = a.coverage.map_or(Value::Null, |c| {
+                        json!({"from": c.from.to_string(), "through": c.through.to_string(), "source": c.source})
+                    });
+                    v
+                })
                 .collect();
             let lines = f
                 .lines
@@ -495,6 +535,48 @@ mod tests {
             "{name} reads the same twice"
         );
         first
+    }
+
+    #[test]
+    fn a_statement_says_the_days_it_covers_and_a_csv_its_first_and_last_line() {
+        let today = time::macros::date!(2026 - 12 - 02);
+        let ofx = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/bankfiles/operating.ofx"),
+        )
+        .unwrap();
+        let got = read_file(Kind::BankFile, &ofx, today, &[7; 32], &CsvArgs::default()).unwrap();
+        assert_eq!(
+            got.statements[0]["coverage"],
+            json!({"from": "2026-09-17", "through": "2026-09-21", "source": "OFX DTSTART and DTEND"})
+        );
+        let csv = b"Date,Description,Amount\n2026-11-02,COFFEE,-4.00\n2026-11-05,TRANSFER,100.00\n";
+        let lines = read_file(Kind::BankCsv, csv, today, &[0; 32], &CsvArgs::default()).unwrap();
+        assert_eq!(
+            lines.summary["coverage"],
+            json!({"from": "2026-11-02", "through": "2026-11-05", "source": "from the lines"})
+        );
+        let through = CsvArgs {
+            through: Some("2026-11-30".into()),
+            ..CsvArgs::default()
+        };
+        let stated = read_file(Kind::BankCsv, csv, today, &[0; 32], &through).unwrap();
+        assert_eq!(
+            stated.summary["coverage"],
+            json!({"from": "2026-11-02", "through": "2026-11-30", "source": "first line to --through"})
+        );
+        let early = CsvArgs {
+            through: Some("2026-11-04".into()),
+            ..CsvArgs::default()
+        };
+        let why = read_file(Kind::BankCsv, csv, today, &[0; 32], &early)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            why.contains("--through 2026-11-04 is before the statement's last line, on 2026-11-05"),
+            "{why}"
+        );
     }
 
     #[test]

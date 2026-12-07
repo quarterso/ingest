@@ -390,7 +390,13 @@ impl Reader {
         let g = self.group.as_mut().expect("matched with a group");
         g.control = add(g.control, a.control, line, out)?;
         g.accounts += 1;
-        out.statement(&a.number, &a.currency, a.closing);
+        // BAI2 states one day, the group's as-of date: the statement covers that day.
+        let coverage = Some(super::Coverage {
+            from: g.day,
+            through: g.day,
+            source: "BAI2 as-of date (02 record)",
+        });
+        out.statement(&a.number, &a.currency, a.closing, coverage);
         Ok(())
     }
 
