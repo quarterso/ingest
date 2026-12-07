@@ -1451,3 +1451,266 @@ fn every_books_refusal_s_advice_reads_the_file_when_followed() {
         .is_ok()
     );
 }
+
+// The two real receivables aging summaries: QuickBooks Online's sample company and Xero's US demo company.
+const QB_AGING: &str = "quickbooks-sample-ar-aging-summary-2026-12-06.csv";
+const XERO_AGING: &str = "xero-demo-us-ar-aging-summary-2026-12-31.xlsx";
+
+// A fixture as the text the reader sees: a workbook as the CSV it saves as.
+fn aging_text(name: &str) -> String {
+    let bytes = sample(name);
+    match crate::xlsx::to_csv(&bytes).unwrap() {
+        Some(csv) => String::from_utf8(csv).unwrap(),
+        None => String::from_utf8(bytes).unwrap(),
+    }
+}
+
+fn aging(text: &str) -> Book {
+    read(text.as_bytes(), "USD").unwrap()
+}
+
+// The real file with one piece changed; the piece must be there, so a planted fault is never a no-op.
+fn planted(name: &str, from: &str, to: &str) -> String {
+    let text = aging_text(name);
+    assert_eq!(text.matches(from).count(), 1, "{name}: {from:?}");
+    text.replacen(from, to, 1)
+}
+
+fn labels(b: &Book) -> Vec<&str> {
+    b.aging[0].buckets.iter().map(|(l, _)| l.as_str()).collect()
+}
+
+#[test]
+fn a_real_aging_summary_reads_its_customer_rows() {
+    let qb = aging(&aging_text(QB_AGING));
+    assert_eq!(
+        (qb.system, qb.report),
+        (System::QuickBooks, Report::ArAgingSummary)
+    );
+    assert_eq!(qb.as_of, Some(date!(2026 - 12 - 06)));
+    assert_eq!(qb.aging.len(), 17);
+    assert_eq!(
+        labels(&qb),
+        ["CURRENT", "1 - 30", "31 - 60", "61 - 90", "91 AND OVER"]
+    );
+    let total: i64 = qb.aging.iter().map(|a| a.total_minor).sum();
+    assert_eq!(total, 528_152);
+    // The run time under the total is the one row after it.
+    assert_eq!(qb.footer_rows, 1);
+    let red_rock = qb.aging.iter().find(|a| a.line == 18).unwrap();
+    assert_eq!(red_rock.customer, "Red Rock Diner");
+    assert_eq!(
+        red_rock.buckets.iter().map(|(_, v)| *v).collect::<Vec<_>>(),
+        [7_000, 0, 0, 15_600, 0]
+    );
+    assert_eq!(red_rock.total_minor, 22_600);
+
+    let xero = aging(&aging_text(XERO_AGING));
+    assert_eq!(
+        (xero.system, xero.report),
+        (System::Xero, Report::ArAgingSummary)
+    );
+    assert_eq!(xero.as_of, Some(date!(2026 - 12 - 31)));
+    assert_eq!(
+        xero.aging.iter().map(|a| a.line).collect::<Vec<_>>(),
+        [7, 8, 9, 10, 11, 12]
+    );
+    assert_eq!(
+        labels(&xero),
+        ["1 - 30 Days", "31 - 60 Days", "61 - 90 Days", "Older"]
+    );
+    let total: i64 = xero.aging.iter().map(|a| a.total_minor).sum();
+    assert_eq!(total, 917_263);
+    let city = &xero.aging[2];
+    assert_eq!(
+        (city.customer.as_str(), city.total_minor),
+        ("City Limousines", 116_995)
+    );
+    assert_eq!(
+        city.buckets.iter().map(|(_, v)| *v).collect::<Vec<_>>(),
+        [0, 65_000, 1_995, 50_000]
+    );
+    // The Percentage of total row is the one row after the total.
+    assert_eq!(xero.footer_rows, 1);
+    for b in [&qb, &xero] {
+        assert!(b.accounts.is_empty() && b.postings.is_empty());
+    }
+}
+
+// Rule 1: only customer rows are records, and every total row must equal the sum of the rows under it.
+#[test]
+fn an_aging_summary_keeps_customer_rows_only_and_checks_every_total() {
+    let qb = aging(&aging_text(QB_AGING));
+    let lines: Vec<usize> = qb.aging.iter().map(|a| a.line).collect();
+    // Line 8 and 20 are parents, 11 and 22 their totals, 27 the report's total.
+    for not_a_customer in [8, 11, 20, 22, 27, 31] {
+        assert!(!lines.contains(&not_a_customer), "{not_a_customer}");
+    }
+    assert!(qb.aging.iter().all(|a| !a.customer.starts_with("Total")));
+    let subs: Vec<(&str, Option<&str>)> = qb
+        .aging
+        .iter()
+        .filter(|a| a.parent.is_some())
+        .map(|a| (a.customer.as_str(), a.parent.as_deref()))
+        .collect();
+    assert_eq!(
+        subs,
+        [
+            ("0969 Ocean View Road", Some("Freeman Sporting Goods")),
+            ("55 Twin Lane", Some("Freeman Sporting Goods")),
+            ("Barnett Design", Some("Shara Barnett")),
+        ]
+    );
+    let xero = aging(&aging_text(XERO_AGING));
+    assert!(!xero.aging.iter().any(|a| a.line == 13 || a.line == 15));
+
+    // A parent's total one cent off, the report's total one cent off, and a customer row gone.
+    refused(
+        &planted(
+            QB_AGING,
+            "Total for Freeman Sporting Goods,477.50",
+            "Total for Freeman Sporting Goods,477.51",
+        ),
+        "line 11: the Total for Freeman Sporting Goods row says CURRENT is 477.51, but the customer rows under it \
+         add up to 477.50",
+    );
+    refused(
+        &planted(QB_AGING, "\"$5,281.52\"", "\"$5,281.53\""),
+        "line 27: the report's total row says Total is 5,281.53, but the customer rows under it add up to 5,281.52",
+    );
+    refused(
+        &planted(QB_AGING, "Mark Cho,314.28,,,,,314.28\r\n", ""),
+        "the report's total row says CURRENT is 3,756.02, but the customer rows under it add up to 3,441.74",
+    );
+    refused(
+        &planted(
+            QB_AGING,
+            "Total for Shara Barnett",
+            "Total for Shara Barnet",
+        ),
+        "line 22: the row Total for Shara Barnet closes no parent customer",
+    );
+    // Xero writes its totals as SUM formulas: one that leaves a customer out is refused, and a stated total is checked.
+    refused(
+        &planted(XERO_AGING, "=SUM(F7:F12)", "=SUM(F7:F11)"),
+        "line 13: the report's total row holds the formula =SUM(F7:F11) in its Total column",
+    );
+    refused(
+        &planted(XERO_AGING, "=SUM(C7:C12)", "8382.04"),
+        "line 13: the report's total row says 31 - 60 Days is 8,382.04, but the customer rows under it add up to \
+         8,382.05",
+    );
+    let stated = aging(&planted(XERO_AGING, "=SUM(C7:C12)", "8382.05"));
+    assert_eq!(stated.aging.len(), 6);
+    // With its total row gone the report may be cut short, so it is refused.
+    refused(
+        &planted(QB_AGING, "TOTAL,", "Weiskopf Consulting II,"),
+        "no total row (TOTAL or Total) ends the report",
+    );
+}
+
+// Rule 2: blank rows, the title, the run time and Xero's Percentage of total row hold no money; any other row is refused.
+#[test]
+fn an_aging_summary_refuses_a_row_it_does_not_know() {
+    refused(
+        &planted(XERO_AGING, "Percentage of total,", "Share of total,"),
+        "line 15: the row Share of total comes after the report's total on line 13",
+    );
+    refused(
+        &planted(QB_AGING, "Mark Cho,", "Collections memo,,,,,,\r\nMark Cho,"),
+        "line 16: the row Collections memo holds no amounts and no Total for Collections memo row closes it",
+    );
+    refused(
+        &planted(
+            QB_AGING,
+            "\r\n\r\n\r\n\"",
+            "\r\nWrite-offs,1.00,,,,,1.00\r\n\r\n\"",
+        ),
+        "line 29: the row Write-offs comes after the report's total on line 27",
+    );
+    refused(
+        &planted(XERO_AGING, "Total,=SUM", "Totals due,=SUM"),
+        "line 13: the 1 - 30 Days cell of Totals due is a formula Excel has not calculated",
+    );
+    refused(
+        &planted(QB_AGING, "TOTAL,", ","),
+        "line 27: the row holds amounts but names no customer",
+    );
+}
+
+// Rule 3: each customer row's age columns add up to its Total, and the labels come from the header.
+#[test]
+fn an_aging_summary_row_must_add_up_and_carries_its_header_labels() {
+    refused(
+        &planted(
+            QB_AGING,
+            "Mark Cho,314.28,,,,,314.28",
+            "Mark Cho,314.28,,,,,314.29",
+        ),
+        "line 16: the age columns of Mark Cho add up to 314.28, not to its Total of 314.29",
+    );
+    refused(
+        &planted(
+            XERO_AGING,
+            "Bayside Club,0,234,0,0,234",
+            "Bayside Club,0,234,0,0,235",
+        ),
+        "line 8: the age columns of Bayside Club add up to 234.00, not to its Total of 235.00",
+    );
+    let relabeled = aging(&planted(QB_AGING, "91 AND OVER", "Over 90 days"));
+    assert_eq!(labels(&relabeled)[4], "Over 90 days");
+    let relabeled = aging(&planted(XERO_AGING, "Older", "91+ Days"));
+    assert_eq!(labels(&relabeled)[3], "91+ Days");
+    refused(
+        &planted(QB_AGING, ",CURRENT,1 - 30,", ",CURRENT,,"),
+        "column 3 of the header has no label",
+    );
+}
+
+// Rule 4: a credit stays negative in its column and in the Total.
+#[test]
+fn an_aging_summary_keeps_a_credit_negative() {
+    let qb = aging(
+        &planted(
+            QB_AGING,
+            "Kookies by Kathy,,,75.00,,,75.00",
+            "Kookies by Kathy,(20.00),,75.00,,,55.00",
+        )
+        .replace("\"3,756.02\"", "\"3,736.02\"")
+        .replace("\"$5,281.52\"", "\"$5,261.52\""),
+    );
+    let kookies = qb.aging.iter().find(|a| a.line == 15).unwrap();
+    assert_eq!(kookies.buckets[0].1, -2_000);
+    assert_eq!(kookies.total_minor, 5_500);
+    let xero = aging(&planted(
+        XERO_AGING,
+        "Bayside Club,0,234,0,0,234",
+        "Bayside Club,-34,234,0,0,200",
+    ));
+    assert_eq!(xero.aging[1].buckets[0].1, -3_400);
+    assert_eq!(xero.aging[1].total_minor, 20_000);
+    let all_credit = aging(&planted(
+        XERO_AGING,
+        "Bayside Club,0,234,0,0,234",
+        "Bayside Club,0,-234,0,0,-234",
+    ));
+    assert_eq!(all_credit.aging[1].total_minor, -23_400);
+}
+
+// Rule 5: the day comes from the file's title, never from today.
+#[test]
+fn an_aging_summary_with_no_day_in_its_title_is_refused() {
+    let why = "the report does not say the day it stands at";
+    refused(
+        &planted(QB_AGING, "\"As of Dec 6, 2026\",,,,,,\r\n", ""),
+        why,
+    );
+    refused(
+        &planted(XERO_AGING, "\"As of December 31, 2026\",,,,,\n", ""),
+        why,
+    );
+    refused(
+        &planted(QB_AGING, "As of Dec 6, 2026", "As of Dec 32, 2026"),
+        "does not give a day Quarter can read",
+    );
+}

@@ -3,8 +3,9 @@
 //! The one visible sheet is written out row for row: CSV line N is the sheet's row N, so a record cites the row a
 //! person sees in Excel. Text comes from the shared strings or the cell itself; a number is written with the 15
 //! significant digits Excel keeps; a number in a date format is written as an ISO date (the 1900 and 1904 date systems
-//! both); TRUE and FALSE stay words. A workbook with more than one visible sheet is refused with the sheet names, never
-//! read as its first sheet. Encrypted, ZIP64 and oversized workbooks are refused. The zip is read here, with deflate
+//! both); TRUE and FALSE stay words. A formula marked to be calculated is written as its formula, as =SUM(B7:B12),
+//! never as the stale value saved with it. A workbook with more than one visible sheet is refused with the sheet
+//! names, never read as its first sheet. Encrypted, ZIP64 and oversized workbooks are refused. The zip is read here, with deflate
 //! from `miniz_oxide` and a cap on every entry, so a small file cannot expand without limit. The XML goes through
 //! roxmltree, which refuses DTDs.
 
@@ -409,6 +410,21 @@ fn cell_value(
         return Err(
             "it has a formula with no saved value; open the file in Excel and save it again".into(),
         );
+    }
+    // A formula marked to be calculated (ca) holds a value Excel has not worked out yet: Xero saves its report totals
+    // as SUM formulas holding 0. The formula is written in place of that value, so no reader takes the 0 as an amount.
+    if let Some(f) = c
+        .children()
+        .find(|n| is(*n, "f"))
+        .filter(|f| matches!(f.attribute("ca"), Some("1" | "true")))
+    {
+        let text = f.text().unwrap_or("").trim();
+        if text.is_empty() {
+            return Err(
+                "it has a formula Excel has not calculated yet; open the file in Excel and save it again".into(),
+            );
+        }
+        return Ok(format!("={text}"));
     }
     match c.attribute("t").unwrap_or("n") {
         "s" => {

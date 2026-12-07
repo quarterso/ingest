@@ -20,6 +20,7 @@ Sample counts were measured on 2026-12-01 against an earlier build of these read
 | amazon-settlement | Amazon flat file V2 settlement | Doc, 6 samples, ours | Reader exists; ours read |
 | books | QuickBooks Online general ledger, account list, journal, trial balance | Ours, described by third parties | Ours read; no real file tested |
 | books | Xero general ledger, journal, trial balance, chart of accounts | **Real** (Xero demo company), ours | Ours read; the real general ledger detail and chart of accounts exports are refused today |
+| books | QuickBooks Online A/R aging summary (CSV), Xero accounts receivable aging summary (.xlsx) | **Real** (QuickBooks sample company, Xero US demo company) | Both read; every total row checked against its customer rows |
 | vendors | Vendor lists | Ours | Ours read |
 
 Not read at all: MT940, QIF, camt.052 and camt.054, IIF, NetSuite, Square.

@@ -10,7 +10,9 @@ use time::Date;
 
 use crate::csv::{MAX_FILE_BYTES, amount, at, date, footer, refuse, rows, shape};
 use crate::{Error, mask, name, party, places};
+use aging::aging_day;
 
+mod aging;
 mod quickbooks;
 #[cfg(test)]
 mod tests;
@@ -57,6 +59,7 @@ pub enum Report {
     Journal,
     TrialBalance,
     AccountList,
+    ArAgingSummary,
 }
 
 impl Report {
@@ -67,6 +70,7 @@ impl Report {
             Report::Journal => "journal",
             Report::TrialBalance => "trial_balance",
             Report::AccountList => "account_list",
+            Report::ArAgingSummary => "ar_aging_summary",
         }
     }
 }
@@ -135,6 +139,17 @@ pub struct Amounts {
     pub why: String,
 }
 
+// One customer's row of a receivables aging summary: what they owe, by how long it has been owed.
+pub struct AgingLine {
+    pub customer: String,
+    // The parent customer a sub-customer is listed under, joined by colons when parents nest, as QuickBooks names it.
+    pub parent: Option<String>,
+    // Each age column as the header names it, with its amount: a credit stays negative.
+    pub buckets: Vec<(String, i64)>,
+    pub total_minor: i64,
+    pub line: usize,
+}
+
 pub struct Account {
     pub name: String,
     pub kind: String,
@@ -164,6 +179,8 @@ pub struct Book {
     pub currency: String,
     pub as_of: Option<Date>,
     pub accounts: Vec<Account>,
+    // A receivables aging summary's customer rows; its total rows are checked against them, never kept.
+    pub aging: Vec<AgingLine>,
     // Transactions of a type no record kind fits, such as journal entries, counted by type.
     pub skipped: BTreeMap<String, usize>,
     pub postings: Vec<Posting>,
@@ -529,6 +546,7 @@ pub fn read_given(bytes: &[u8], given: &Given) -> Result<Book, Error> {
                 let mut reader = Reader {
                     d,
                     head: &head,
+                    header: row,
                     currency: currency.to_ascii_uppercase(),
                     date_format: d.date_format.to_owned(),
                     kind: given.kind,
@@ -542,7 +560,7 @@ pub fn read_given(bytes: &[u8], given: &Given) -> Result<Book, Error> {
     }
     Err(refuse(format!(
         "no header in its first {HEADER_ROWS} rows is a QuickBooks Online, QuickBooks Desktop or Xero general ledger, \
-         transaction list, journal, trial balance or account list; a ledger needs Date, Transaction Type (Type in \
+         transaction list, journal, trial balance, account list or receivables aging summary; a ledger needs Date, Transaction Type (Type in \
          QuickBooks Desktop) and Split columns, so export the report again with them"
     )))
 }
@@ -580,6 +598,8 @@ fn stated(title: &str) -> Option<(Date, Date)> {
 struct Reader<'r> {
     d: &'r Dialect,
     head: &'r Head<'r>,
+    // The header row as written, so a column keeps the label the report gives it.
+    header: &'r [String],
     currency: String,
     date_format: String,
     kind: &'r dyn Fn(System, &str) -> Option<String>,
@@ -1076,6 +1096,7 @@ impl Reader<'_> {
     }
 
     fn book(&self, report: Report, rows: &Rows) -> Result<Book, Error> {
+        let all = rows;
         let (rows, footer_rows) = footer(rows);
         let mut book = Book {
             system: self.d.system,
@@ -1086,6 +1107,7 @@ impl Reader<'_> {
             currency: self.currency.clone(),
             as_of: None,
             accounts: Vec::new(),
+            aging: Vec::new(),
             skipped: BTreeMap::new(),
             postings: Vec::new(),
             span: None,
@@ -1159,6 +1181,11 @@ impl Reader<'_> {
                 }
             }
             Report::AccountList => (book.accounts, book.footer_rows) = self.list(rows, footer_rows),
+            Report::ArAgingSummary => {
+                book.as_of = Some(aging_day(self.head.title)?);
+                (book.aging, book.footer_rows) = self.aging(all)?;
+                return Ok(book);
+            }
         }
         if book.accounts.is_empty() && book.span.is_none() {
             return Err(refuse("no row after the header names an account"));
