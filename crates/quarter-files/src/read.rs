@@ -202,6 +202,15 @@ fn read_bank_csv(bytes: &[u8], given: &CsvArgs) -> Result<Read, Error> {
     })
 }
 
+// A bank file's statement on the contract line: its account, currency and closing balance, and the days it covers as
+// the file states them (null when it states none).
+fn statement(a: &files::Account) -> Value {
+    let coverage = a.coverage.map_or(Value::Null, |c| {
+        json!({"from": c.from.to_string(), "through": c.through.to_string(), "source": c.source})
+    });
+    json!({"account": a.account, "currency": a.currency, "closing_minor": a.closing_minor, "coverage": coverage})
+}
+
 // A bank CSV states no period. Its coverage is the first and last line's days, said to be from the lines; with
 // --through the person states the last day it covers, which may not be before its last line.
 fn csv_coverage(lines: &[csv::Line], through: Option<&str>) -> Result<Value, Error> {
@@ -240,18 +249,7 @@ pub fn read_file(
         Kind::BankFile => {
             let f = files::read(bytes, &Fingerprints::new(key))?;
             let defaulted = f.defaulted_currency;
-            let statements = f
-                .accounts
-                .iter()
-                .map(|a| {
-                    let mut v = json!({"account": a.account, "currency": a.currency, "closing_minor": a.closing_minor});
-                    // The days the statement covers, as the file states them; null when it states none.
-                    v["coverage"] = a.coverage.map_or(Value::Null, |c| {
-                        json!({"from": c.from.to_string(), "through": c.through.to_string(), "source": c.source})
-                    });
-                    v
-                })
-                .collect();
+            let statements = f.accounts.iter().map(statement).collect();
             let lines = f
                 .lines
                 .into_iter()

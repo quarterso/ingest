@@ -1402,7 +1402,7 @@ fn each_statement_carries_the_days_it_covers() {
     assert!(refused(&backwards).contains("FrToDt does not give a period of two dates"));
 }
 
-// Published sample files from open-source parsers of each format (MIT and Apache-2.0), read only when
+// Published sample files from open-source parsers of each format (MIT licensed), read only when
 // QUARTER_PUBLIC_SAMPLES names a local copy of the sample collection; never in this repository.
 #[test]
 fn published_samples_carry_their_stated_periods_when_given() {
@@ -1424,7 +1424,9 @@ fn published_samples_carry_their_stated_periods_when_given() {
         Some(("2009-04-01".into(), "2009-05-23".into()))
     );
     assert_eq!(
-        first(&read_one("camt053/genkgo-camt/camt053.v2.minimal.xml")),
+        first(&read_one(
+            "camt053/genkgo-camt/camt053.v2.multi.statement.xml"
+        )),
         Some(("2007-10-18".into(), "2007-10-18".into()))
     );
     assert_eq!(
