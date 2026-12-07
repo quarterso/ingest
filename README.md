@@ -69,6 +69,7 @@ visible sheet is refused with the sheet names; save the sheet you mean on its ow
 - What masking catches and misses, the fingerprint-key rules, and the record's canonical bytes are in [docs/threat-model.md](docs/threat-model.md). The masking invariant is pinned by `masking_holds_on_random_strings` in `crates/schema/src/gate.rs`.
 - The reader and contract behaviour is pinned by the tests in `crates/readers/tests/`, `crates/quarter-files/tests/read_contract.rs` and `crates/quarter-files/tests/events_contract.rs`, and by the expected-output fixtures under `fixtures/`.
 - The crates build on Linux and macOS, not Windows.
+- The same binary also builds for WebAssembly (`wasm32-wasip1`), so a web page can read files with it and nothing leaves the browser. CI runs every fixture through both builds and fails if the output, errors or exit status differ (`scripts/wasm-parity.sh`). The one known difference is the number in an operating-system error, such as a missing file.
 
 ## Use it with the rest
 

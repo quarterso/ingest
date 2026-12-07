@@ -48,6 +48,21 @@ jobs:
       # Lists what would be uploaded. It uploads nothing, and publish = false refuses an upload.
       - run: cargo package --locked --no-verify --exclude-lockfile -p schema -p readers -p quarter-files
 
+  wasm:
+    name: wasm32-wasip1 answers as the native binary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && rustup target add wasm32-wasip1
+      - run: cargo build --release --locked -p quarter-files
+      - run: cargo build --release --locked -p quarter-files --target wasm32-wasip1
+      # The runner's own Node runs the .wasm through node:wasi, as a page will run it through its own WASI host.
+      - run: node --version
+      - run: sh scripts/wasm-parity.sh target/release/quarter-ingest target/wasm32-wasip1/release/quarter-ingest.wasm
+
   deny:
     name: dependency rules
     runs-on: ubuntu-24.04
