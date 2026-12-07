@@ -4,6 +4,10 @@ All notable changes to Quarter Ingest are recorded here. The format follows [Kee
 
 ## [Unreleased]
 
+### Security
+
+- **serde_json 1.0.157**, for RUSTSEC-2026-0649 (deserializing a `RawValue` from a `Map` skipped JSON validation). Quarter Ingest never builds a `RawValue`, so no output changes; the dependency check fails on the advisory, so the lock moves.
+
 ## 0.3.8 (2026-12-06)
 
 ### Added
