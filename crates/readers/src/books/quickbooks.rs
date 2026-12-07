@@ -43,7 +43,7 @@ pub(super) const DIALECT: Dialect = Dialect {
     debit: &["debit"],
     credit: &["credit"],
     journal: &[],
-    list_name: &["account", "full name"],
+    list_name: &["account", "full name", "account name"],
     list_type: &["type", "account type"],
     as_of: ("as of ", "%B %d, %Y"),
     coded: false,

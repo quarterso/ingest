@@ -307,6 +307,16 @@ pub fn read_file(
     })
 }
 
+// A QuickBooks general ledger read with its Account List (--accounts): its ledger lines, in each account's side.
+pub fn read_books_with(bytes: &[u8], accounts: &books::AccountTypes) -> Result<Read, Error> {
+    let book = books::read_with_accounts(bytes, csv::CURRENCY, accounts)?;
+    Ok(Read {
+        lines: ledger(&book),
+        statements: Vec::new(),
+        summary: Value::Null,
+    })
+}
+
 // A ledger's lines, and the opening balances an Account Transactions report states (never ledger lines), in row
 // order. A line whose entry the reader had to work out says how: entry_basis "paired" or "single".
 fn ledger(book: &books::Book) -> Vec<Value> {

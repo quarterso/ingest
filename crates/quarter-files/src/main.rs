@@ -36,6 +36,10 @@ enum Command {
         /// Read it as this kind only
         #[arg(long = "as", value_parser = NAMES)]
         kind: Option<String>,
+        /// A QuickBooks general ledger's Account List export, whose Type column gives each account's side; the
+        /// current QuickBooks Online ledger (with a Distribution account column) needs it
+        #[arg(long)]
+        accounts: Option<PathBuf>,
     },
     /// Print the file's records as JSON lines, each with the line it came from
     Read {
@@ -53,6 +57,10 @@ enum Command {
         /// file it also lists each account's closing balance
         #[arg(long)]
         schema_version: bool,
+        /// A QuickBooks general ledger's Account List export, whose Type column gives each account's side; the
+        /// current QuickBooks Online ledger (with a Distribution account column) needs it
+        #[arg(long)]
+        accounts: Option<PathBuf>,
         // Boxed: ten column options would make every Command as large as this one.
         #[command(flatten)]
         csv: Box<read::CsvArgs>,
@@ -98,6 +106,13 @@ pub fn bytes_of(path: &Path) -> std::io::Result<Vec<u8>> {
     }
 }
 
+// The Account List given with --accounts, read as QuickBooks account types.
+fn account_list(path: &Path) -> Result<readers::books::AccountTypes, String> {
+    let bytes = bytes_of(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    readers::books::AccountTypes::read(&bytes, readers::csv::CURRENCY)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 // The fingerprint key, read or made only for a bank file, whose account fingerprints it keys: reading any other kind
 // keeps nothing on disk.
 fn key_for(kind: Kind, key: &key::KeyArgs) -> Result<[u8; 32], String> {
@@ -112,9 +127,16 @@ fn run(cli: Cli) -> Result<(), String> {
     let today = OffsetDateTime::now_utc().date();
     let kind = |k: &Option<String>| k.as_deref().and_then(Kind::named);
     match cli.command {
-        Command::Check { file, kind: k } => {
+        Command::Check {
+            file,
+            kind: k,
+            accounts,
+        } => {
             let bytes = bytes_of(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-            let out = read::checked(&bytes, kind(&k), today);
+            let out = match accounts {
+                Some(list) => readers::check::books_with_accounts(&bytes, &account_list(&list)?),
+                None => read::checked(&bytes, kind(&k), today),
+            };
             println!(
                 "{}",
                 serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
@@ -127,10 +149,31 @@ fn run(cli: Cli) -> Result<(), String> {
             mask,
             format: _,
             schema_version,
+            accounts,
             csv,
             key,
         } => {
             let bytes = bytes_of(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            if let Some(list) = accounts {
+                if !matches!(kind(&k), None | Some(Kind::Books)) || csv.given() {
+                    return Err("--accounts reads a QuickBooks general ledger, as books".into());
+                }
+                let got = read::read_books_with(&bytes, &account_list(&list)?)
+                    .map_err(|e| e.to_string())?;
+                let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
+                if schema_version {
+                    println!("{}", read::contract());
+                }
+                for mut r in got.lines {
+                    r["file"] = name.clone().into();
+                    r["kind"] = Kind::Books.name().into();
+                    if mask {
+                        read::masked(&mut r);
+                    }
+                    println!("{r}");
+                }
+                return Ok(());
+            }
             let given = match (csv.given(), kind(&k)) {
                 (false, given) => given,
                 (true, None | Some(Kind::BankCsv)) => Some(Kind::BankCsv),

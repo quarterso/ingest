@@ -487,6 +487,30 @@ fn books_said(bytes: &[u8], tried: &[(Kind, Result<usize, String>)], out: &mut V
     let Ok(book) = books::read(bytes, csv::CURRENCY) else {
         return;
     };
+    said(&book, out);
+}
+
+// A books file read with its QuickBooks Account List (--accounts): it reads as books or is refused, in its words.
+pub fn books_with_accounts(bytes: &[u8], accounts: &books::AccountTypes) -> Value {
+    match books::read_with_accounts(bytes, csv::CURRENCY, accounts) {
+        Ok(book) => {
+            let records = book.postings.len();
+            let mut out = json!({"bytes": bytes.len(), "reads_as": [{"kind": "books",
+                "command": "quarter-ingest read --as books --accounts FILE", "records": records}],
+                "refused_by": [], "problems": []});
+            said(&book, &mut out);
+            out
+        }
+        Err(e) => {
+            let why = e.to_string();
+            let lines: Vec<usize> = line_of(&why).map(|(_, n)| vec![n]).unwrap_or_default();
+            json!({"bytes": bytes.len(), "reads_as": [], "refused_by": [{"kind": "books", "why": why}],
+                "problems": [{"why": why, "count": 1, "lines": lines}], "stopped": "the books file is refused"})
+        }
+    }
+}
+
+fn said(book: &books::Book, out: &mut Value) {
     if !book.notes.is_empty() {
         out["notes"] = book.notes.clone().into();
     }
