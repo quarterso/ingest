@@ -39,7 +39,7 @@ const RELATED: usize = 8;
 
 // One line, before its entry is known.
 struct Line {
-    line: usize,
+    row: usize,
     day: Date,
     account: String,
     contact: String,
@@ -176,88 +176,7 @@ impl Reader<'_> {
             let Some(part) = parts.last_mut() else {
                 return Err(at(line, "the row comes before any account heading"));
             };
-            let (dr, cr) = (
-                self.cash(cell(row, Some(DEBIT)), line)?,
-                self.cash(cell(row, Some(CREDIT)), line)?,
-            );
-            let net = dr
-                .checked_sub(cr)
-                .ok_or_else(|| at(line, "the amount is too large"))?;
-            let name = crate::mask(&part.heading);
-            if part.total.is_some() {
-                if first.eq_ignore_ascii_case("closing balance") {
-                    let want = part.opening.map_or(0, |(o, _)| o) + part.debits - part.credits;
-                    if net != want {
-                        return Err(at(
-                            line,
-                            &format!(
-                                "the Closing Balance of {name} is {}, but its opening and its lines come to {}",
-                                self.told(net),
-                                self.told(want)
-                            ),
-                        ));
-                    }
-                    continue;
-                }
-                return Err(at(
-                    line,
-                    &format!("a row comes after the Total row of {name}"),
-                ));
-            }
-            if first.eq_ignore_ascii_case("opening balance") {
-                if part.opening.is_some() || part.span.is_some() {
-                    return Err(at(
-                        line,
-                        &format!("the Opening Balance of {name} is not its first row"),
-                    ));
-                }
-                part.opening = Some((net, line));
-                continue;
-            }
-            if first
-                .strip_prefix("Total ")
-                .is_some_and(|h| h == part.heading)
-            {
-                self.part_total(line, row, part)?;
-                part.total = Some(line);
-                continue;
-            }
-            if first.is_empty()
-                && cell(row, Some(2)).eq_ignore_ascii_case(NOTHING)
-                && net == 0
-                && dr == 0
-            {
-                part.zero.push(line);
-                zero_rows += 1;
-                continue;
-            }
-            let Some(day) = day_number(first) else {
-                return Err(at(
-                    line,
-                    &format!(
-                        "the row under {name} is not a line, a total or a balance Quarter knows: its Date is not a \
-                         day number"
-                    ),
-                ));
-            };
-            part.span = Some(part.span.map_or((line, line), |(a, _)| (a, line)));
-            part.debits = part
-                .debits
-                .checked_add(dr)
-                .ok_or_else(|| at(line, "too large"))?;
-            part.credits = part
-                .credits
-                .checked_add(cr)
-                .ok_or_else(|| at(line, "too large"))?;
-            lines.push(Line {
-                line,
-                day,
-                account: part.account.clone(),
-                contact: cell(row, Some(CONTACT)).to_owned(),
-                reference: cell(row, Some(REFERENCE)).to_owned(),
-                related: heading(cell(row, Some(RELATED))).unwrap_or_default(),
-                amount: net,
-            });
+            self.part_row(line, row, part, &mut lines, &mut zero_rows)?;
         }
         if ended.is_none() {
             return Err(refuse(
@@ -267,7 +186,103 @@ impl Reader<'_> {
         if lines.is_empty() {
             return Err(refuse("the report holds no transaction line"));
         }
-        self.carry(book, &parts, lines, zero_rows)
+        self.carry(book, &parts, &lines, zero_rows)
+    }
+
+    // One row of an account's part: its Opening Balance, a line, a zero row, its Total row or its Closing Balance.
+    fn part_row(
+        &self,
+        line: usize,
+        row: &[String],
+        part: &mut Part,
+        lines: &mut Vec<Line>,
+        zero_rows: &mut usize,
+    ) -> Result<(), Error> {
+        let first = cell(row, Some(DATE));
+        let name = crate::mask(&part.heading);
+        if part.total.is_none()
+            && first
+                .strip_prefix("Total ")
+                .is_some_and(|h| h == part.heading)
+        {
+            self.part_total(line, row, part)?;
+            part.total = Some(line);
+            return Ok(());
+        }
+        let (dr, cr) = (
+            self.cash(cell(row, Some(DEBIT)), line)?,
+            self.cash(cell(row, Some(CREDIT)), line)?,
+        );
+        let net = dr
+            .checked_sub(cr)
+            .ok_or_else(|| at(line, "the amount is too large"))?;
+        if part.total.is_some() {
+            if !first.eq_ignore_ascii_case("closing balance") {
+                return Err(at(
+                    line,
+                    &format!("a row comes after the Total row of {name}"),
+                ));
+            }
+            let want = part.opening.map_or(0, |(o, _)| o) + part.debits - part.credits;
+            if net != want {
+                return Err(at(
+                    line,
+                    &format!(
+                        "the Closing Balance of {name} is {}, but its opening and its lines come to {}",
+                        self.told(net),
+                        self.told(want)
+                    ),
+                ));
+            }
+            return Ok(());
+        }
+        if first.eq_ignore_ascii_case("opening balance") {
+            if part.opening.is_some() || part.span.is_some() || !part.zero.is_empty() {
+                return Err(at(
+                    line,
+                    &format!("the Opening Balance of {name} is not its first row"),
+                ));
+            }
+            part.opening = Some((net, line));
+            return Ok(());
+        }
+        if first.is_empty()
+            && cell(row, Some(2)).eq_ignore_ascii_case(NOTHING)
+            && dr == 0
+            && cr == 0
+        {
+            part.zero.push(line);
+            *zero_rows += 1;
+            return Ok(());
+        }
+        let Some(day) = day_number(first) else {
+            return Err(at(
+                line,
+                &format!(
+                    "the row under {name} is not a line, a total or a balance Quarter knows: its Date is not a day \
+                     number"
+                ),
+            ));
+        };
+        part.span = Some(part.span.map_or((line, line), |(a, _)| (a, line)));
+        part.debits = part
+            .debits
+            .checked_add(dr)
+            .ok_or_else(|| at(line, "too large"))?;
+        part.credits = part
+            .credits
+            .checked_add(cr)
+            .ok_or_else(|| at(line, "too large"))?;
+        lines.push(Line {
+            row: line,
+            day,
+            account: part.account.clone(),
+            contact: cell(row, Some(CONTACT)).to_owned(),
+            reference: cell(row, Some(REFERENCE)).to_owned(),
+            related: heading(cell(row, Some(RELATED))).unwrap_or_default(),
+            amount: net,
+        });
+        Ok(())
     }
 
     // The report's own Total: each of debit and credit a SUM naming exactly every account's Total row, or stated
@@ -331,25 +346,25 @@ impl Reader<'_> {
         &self,
         book: &mut Book,
         parts: &[Part],
-        lines: Vec<Line>,
+        lines: &[Line],
         zero_rows: usize,
     ) -> Result<(), Error> {
-        let partners = pairs(&lines);
+        let partners = pairs(lines);
         let paired = partners.iter().filter(|p| p.is_some()).count();
         for (i, l) in lines.iter().enumerate() {
             let (entry, basis) = match partners[i] {
                 Some(j) => {
-                    let (a, b) = (l.line.min(lines[j].line), l.line.max(lines[j].line));
+                    let (a, b) = (l.row.min(lines[j].row), l.row.max(lines[j].row));
                     (format!("pair-{a}-{b}"), "paired")
                 }
-                None => (format!("row-{}", l.line), "single"),
+                None => (format!("row-{}", l.row), "single"),
             };
             book.postings.push(Posting {
                 entry,
                 day: l.day,
                 account: l.account.clone(),
                 amount_minor: l.amount,
-                line: l.line,
+                line: l.row,
                 party: named(&l.contact),
                 kind: None,
                 basis: Some(basis),
