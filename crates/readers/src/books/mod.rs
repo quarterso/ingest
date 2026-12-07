@@ -11,8 +11,10 @@ use time::Date;
 use crate::csv::{MAX_FILE_BYTES, amount, at, date, footer, refuse, rows, shape};
 use crate::{Error, mask, name, party, places};
 use aging::aging_day;
+pub use distribution::AccountTypes;
 
 mod aging;
+mod distribution;
 mod quickbooks;
 #[cfg(test)]
 mod tests;
@@ -517,6 +519,8 @@ pub struct Given<'g> {
     pub currency_stated: bool,
     pub date_format: Option<&'g str>,
     pub kind: &'g dyn Fn(System, &str) -> Option<String>,
+    // A QuickBooks Account List, given with --accounts: what a general ledger in each account's own sense needs.
+    pub accounts: Option<&'g AccountTypes>,
 }
 
 // Whether a file's first rows name a books report this reader knows, by the test read_given makes. The bank CSV
@@ -556,6 +560,7 @@ pub fn read_in(bytes: &[u8], currency: &str) -> Result<Book, Error> {
         currency_stated: true,
         date_format: None,
         kind: &|_, _| None,
+        accounts: None,
     };
     read_given(bytes, &given)
 }
@@ -566,6 +571,24 @@ pub fn read(bytes: &[u8], currency: &str) -> Result<Book, Error> {
         currency_stated: false,
         date_format: None,
         kind: &|_, _| None,
+        accounts: None,
+    };
+    read_given(bytes, &given)
+}
+
+// A QuickBooks general ledger read with its Account List (--accounts): each account's side from its Type.
+pub fn read_with_accounts(
+    bytes: &[u8],
+    currency: &str,
+    accounts: &AccountTypes,
+) -> Result<Book, Error> {
+    let kind = |_: System, account: &str| accounts.side(account);
+    let given = Given {
+        currency,
+        currency_stated: false,
+        date_format: None,
+        kind: &kind,
+        accounts: Some(accounts),
     };
     read_given(bytes, &given)
 }
@@ -609,8 +632,15 @@ pub fn read_given(bytes: &[u8], given: &Given) -> Result<Book, Error> {
                     currency: currency.to_ascii_uppercase(),
                     date_format: d.date_format.to_owned(),
                     kind: given.kind,
+                    placed: None,
                 };
                 reader.date_format = reader.date_form(&rows[i + 1..], given.date_format)?;
+                if let Some(accounts) = given
+                    .accounts
+                    .filter(|_| report == Report::GeneralLedger && distribution::layout(&head))
+                {
+                    reader.placed = Some(reader.place(&rows[i + 1..], accounts)?);
+                }
                 let named = named_currencies(row, &title, &rows[i + 1..]);
                 let note = stated_currency(&named, &reader.currency, given.currency_stated)?;
                 let mut book = reader.book(report, &rows[i + 1..])?;
@@ -731,6 +761,9 @@ struct Reader<'r> {
     currency: String,
     date_format: String,
     kind: &'r dyn Fn(System, &str) -> Option<String>,
+    // A QuickBooks general ledger with a Distribution account column: each line's account as a full path, by row,
+    // resolved from its headings through the Account List, and what was read past (see distribution.rs).
+    placed: Option<distribution::Placed>,
 }
 
 type Rows = [(usize, Vec<String>)];
@@ -872,6 +905,12 @@ fn balanced(t: &Txn) -> bool {
 // An account type's own sense: 1 where an increase is a debit, -1 where it is a credit.
 fn sense(kind: &str) -> Option<i64> {
     let k = kind.to_lowercase();
+    // An account's side as the Account List's type table gives it (distribution.rs).
+    match k.as_str() {
+        "debit" => return Some(1),
+        "credit" => return Some(-1),
+        _ => {}
+    }
     let has = |words: &[&str]| words.iter().any(|w| k.contains(w));
     if has(&[
         "payable",
@@ -1301,7 +1340,10 @@ impl Reader<'_> {
                 book.entries = self.entries(txns, &mut book.skipped, postings);
             }
             Report::TrialBalance => self.trial_balance(&mut book, rows, all, footer_rows)?,
-            Report::AccountList => (book.accounts, book.footer_rows) = self.list(rows, footer_rows),
+            Report::AccountList => {
+                (book.accounts, book.footer_rows) = self.list(rows, footer_rows);
+                self.list_total(all, &book.accounts)?;
+            }
             Report::AccountTransactions => {
                 self.account_transactions(all, &mut book)?;
                 return Ok(book);
@@ -1317,6 +1359,7 @@ impl Reader<'_> {
                 return Ok(book);
             }
         }
+        self.placed.iter().for_each(|p| p.notes(&mut book));
         if book.accounts.is_empty() && book.span.is_none() {
             return Err(refuse("no row after the header names an account"));
         }
@@ -1406,7 +1449,8 @@ impl Reader<'_> {
             // The newer QuickBooks layout heads a section in its Distribution account column.
             let heading = filled.len() == 1
                 && (account_at.is_none()
-                    || (report == Report::GeneralLedger && cell(row, account_at) == *first));
+                    || (report == Report::GeneralLedger
+                        && (cell(row, account_at) == *first || cell(row, Some(0)) == *first)));
             if day.is_none() && heading {
                 section = self.heading(row, first, &mut open);
                 continue;
@@ -1415,10 +1459,20 @@ impl Reader<'_> {
                 let why = format!("the date does not read as {}", self.date_format);
                 return Err(self.refuse_cell(*line, &why, date_at, &date_fix(shown)));
             }
-            let Some(account) =
-                self.row_account(report, row, *line, account_at, section.as_ref())?
-            else {
-                continue;
+            // A ledger placed through the Account List names each line's account by its row; a row it left out holds
+            // no amount (an inventory quantity line) and is no line.
+            let account = if let Some(placed) = &self.placed {
+                let Some(path) = placed.by_line.get(line) else {
+                    continue;
+                };
+                path.clone()
+            } else {
+                let Some(account) =
+                    self.row_account(report, row, *line, account_at, section.as_ref())?
+                else {
+                    continue;
+                };
+                account
             };
             let amount = match sense {
                 Some(s) => {
@@ -1557,6 +1611,15 @@ impl Reader<'_> {
                 ),
                 natural.unwrap_or_default(),
             ),
+            // QuickBooks Online's current ledger writes each amount in its account's own sense: with no types, name the
+            // Account List export it needs rather than a transaction.
+            (_, false) if natural.is_none() && distribution::layout(self.head) => {
+                return Err(refuse(format!(
+                    "this QuickBooks general ledger writes each amount in its account's own sense, so {}; or \
+                     {ADD_COLUMNS}",
+                    distribution::NEEDS_LIST
+                )));
+            }
             (_, false) => {
                 // The reading nearer to balancing names the transaction that stops it.
                 let near = natural
@@ -1602,6 +1665,9 @@ impl Reader<'_> {
         }
         let fix = if report == Report::TransactionList {
             "export the list with the Account column filled on every row"
+        } else if distribution::layout(self.head) {
+            // A sub-account is headed by its last name only: the Account List names its parents.
+            distribution::NEEDS_LIST
         } else {
             "export the whole report, account headings included"
         };

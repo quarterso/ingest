@@ -47,7 +47,7 @@ Where each export comes from:
 - **Stripe**: Dashboard, Balance -> payout reconciliation, or an itemized balance-change report.
 - **Shopify**: Finances -> Payouts (and payout transactions).
 - **PayPal**: Reports -> Activity download, or the settlement report.
-- **QuickBooks / Xero books**: the general ledger, journal, trial balance, account list, receivables aging summary or payables aging summary export.
+- **QuickBooks / Xero books**: the general ledger, journal, trial balance, account list, receivables aging summary or payables aging summary export. QuickBooks Online's current general ledger writes each amount in its account's own sense, so read it with its Account List: `quarter-ingest read LEDGER.csv --accounts ACCOUNT-LIST.csv` (Reports, Account List, export as CSV).
 
 Any CSV export can also be given as the Excel workbook (.xlsx) it was saved as: the one visible sheet is read row for
 row, so a record cites the row you see in Excel, and dates in date formats read as dates. A workbook with more than one

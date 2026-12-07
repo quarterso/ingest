@@ -1,0 +1,50 @@
+Example Gardens Co.,,,,,,,,,
+General Ledger,,,,,,,,,
+"January 1-December 6, 2026",,,,,,,,,
+
+,Distribution account,Transaction date,Transaction type,Num,Name,Description,Split,Amount,Balance
+Checking,,,,,,,,,
+,Checking,06/01/2026,Deposit,,,Opening Balance,Opening Balance Equity,"5,000.00","5,000.00"
+,Checking,07/20/2026,Payment,1001,Alder Pottery,,Accounts Receivable (A/R),450.00,"5,450.00"
+,Checking,08/09/2026,Bill Payment (Check),21,Corner Lumber Supply,,Accounts Payable (A/P),-120.00,"5,330.00"
+,Checking,09/01/2026,Expense,22,Delta Power & Light,,Utilities,-85.40,"5,244.60"
+Total for Checking,,,,,,,,"$5,244.60",
+Accounts Receivable (A/R),,,,,,,,,
+,Accounts Receivable (A/R),07/10/2026,Invoice,1001,Alder Pottery,,Garden Services,450.00,450.00
+,Accounts Receivable (A/R),07/15/2026,Invoice,1002,Birch Studio,,Garden Services:Plants and Soil,300.00,750.00
+,Accounts Receivable (A/R),07/20/2026,Payment,1001,Alder Pottery,,Checking,-450.00,300.00
+Total for Accounts Receivable (A/R),,,,,,,,$300.00,
+Inventory Asset,,,,,,,,,
+,Inventory Asset,10/01/2026,Inventory Adjust,START,,Opening inventory for Seed Trays,Opening Balance Equity,,
+,Inventory Asset,10/01/2026,Inventory Adjust,START,,Opening inventory for Seed Trays,Opening Balance Equity,75.00,75.00
+Total for Inventory Asset,,,,,,,,$75.00,
+Accounts Payable (A/P),,,,,,,,,
+,Accounts Payable (A/P),08/02/2026,Bill,,Corner Lumber Supply,,Supplies:Plants and Soil,120.00,120.00
+,Accounts Payable (A/P),08/09/2026,Bill Payment (Check),21,Corner Lumber Supply,,Checking,-120.00,$0.00
+,Accounts Payable (A/P),09/15/2026,Bill,,Delta Power & Light,,,60.00,60.00
+Total for Accounts Payable (A/P),,,,,,,,$60.00,
+Opening Balance Equity,,,,,,,,,
+,Opening Balance Equity,06/01/2026,Deposit,,,,Checking,"5,000.00","5,000.00"
+,Opening Balance Equity,10/01/2026,Inventory Adjust,START,,Opening inventory for Seed Trays,Inventory Asset,,"5,000.00"
+,Opening Balance Equity,10/01/2026,Inventory Adjust,START,,Opening inventory for Seed Trays,Opening Balance Equity,75.00,"5,075.00"
+Total for Opening Balance Equity,,,,,,,,"$5,075.00",
+Garden Services,,,,,,,,,
+,Garden Services,07/10/2026,Invoice,1001,Alder Pottery,,Accounts Receivable (A/R),450.00,450.00
+Total for Garden Services,,,,,,,,$450.00,
+Plants and Soil,,,,,,,,,
+,Plants and Soil,07/15/2026,Invoice,1002,Birch Studio,,Accounts Receivable (A/R),300.00,300.00
+Total for Plants and Soil,,,,,,,,$300.00,
+Total for Garden Services with sub-accounts,,,,,,,,$750.00,
+Supplies,,,,,,,,,
+Plants and Soil,,,,,,,,,
+,Plants and Soil,08/02/2026,Bill,,Corner Lumber Supply,,Accounts Payable (A/P),120.00,120.00
+Total for Plants and Soil,,,,,,,,$120.00,
+Total for Supplies with sub-accounts,,,,,,,,$120.00,
+Utilities,,,,,,,,,
+,Utilities,09/01/2026,Expense,22,Delta Power & Light,,Checking,85.40,85.40
+,Utilities,09/15/2026,Bill,,Delta Power & Light,,Accounts Payable (A/P),60.00,145.40
+Total for Utilities,,,,,,,,$145.40,
+
+
+
+"Accrual Basis Monday, December 07, 2026 03:37 AM GMTZ",,,,,,,,,

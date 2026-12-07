@@ -507,8 +507,29 @@ pub fn books_in(bytes: &[u8], currency: &str) -> Value {
         }
         Err(e) => {
             let why = e.to_string();
+            let lines: Vec<usize> = line_of(&why).map_or_else(Vec::new, |(_, n)| vec![n]);
             json!({"bytes": bytes.len(), "reads_as": [], "refused_by": [{"kind": "books", "why": why}],
-                "problems": [{"why": why, "count": 1, "lines": []}], "stopped": "the books file is refused"})
+                "problems": [{"why": why, "count": 1, "lines": lines}], "stopped": "the books file is refused"})
+        }
+    }
+}
+
+// A books file read with its QuickBooks Account List (--accounts): it reads as books or is refused, in its words.
+pub fn books_with_accounts(bytes: &[u8], accounts: &books::AccountTypes) -> Value {
+    match books::read_with_accounts(bytes, csv::CURRENCY, accounts) {
+        Ok(book) => {
+            let records = book.postings.len();
+            let mut out = json!({"bytes": bytes.len(), "reads_as": [{"kind": "books",
+                "command": "quarter-ingest read --as books --accounts FILE", "records": records}],
+                "refused_by": [], "problems": []});
+            said(&book, &mut out);
+            out
+        }
+        Err(e) => {
+            let why = e.to_string();
+            let lines: Vec<usize> = line_of(&why).map_or_else(Vec::new, |(_, n)| vec![n]);
+            json!({"bytes": bytes.len(), "reads_as": [], "refused_by": [{"kind": "books", "why": why}],
+                "problems": [{"why": why, "count": 1, "lines": lines}], "stopped": "the books file is refused"})
         }
     }
 }

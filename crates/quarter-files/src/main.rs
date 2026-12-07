@@ -40,6 +40,10 @@ enum Command {
         /// another currency is refused
         #[arg(long, value_name = "CODE")]
         currency: Option<String>,
+        /// An Account List export, whose Type column gives each account's side; a general ledger that writes each
+        /// amount in its account's own sense (with a Distribution account column) needs it
+        #[arg(long)]
+        accounts: Option<PathBuf>,
     },
     /// Print the file's records as JSON lines, each with the line it came from
     Read {
@@ -57,6 +61,10 @@ enum Command {
         /// file it also lists each account's closing balance
         #[arg(long)]
         schema_version: bool,
+        /// An Account List export, whose Type column gives each account's side; a general ledger that writes each
+        /// amount in its account's own sense (with a Distribution account column) needs it
+        #[arg(long)]
+        accounts: Option<PathBuf>,
         // Boxed: ten column options would make every Command as large as this one.
         #[command(flatten)]
         csv: Box<read::CsvArgs>,
@@ -127,6 +135,26 @@ fn print_read(file: &Path, found: Kind, got: read::Read, schema_version: bool, m
     }
 }
 
+// `read --accounts`: a QuickBooks general ledger's lines, read with its Account List.
+fn print_ledger(
+    file: &Path,
+    bytes: &[u8],
+    list: &Path,
+    schema_version: bool,
+    mask: bool,
+) -> Result<(), String> {
+    let got = read::read_books_with(bytes, &account_list(list)?).map_err(|e| e.to_string())?;
+    print_read(file, Kind::Books, got, schema_version, mask);
+    Ok(())
+}
+
+// The Account List given with --accounts, read as QuickBooks account types.
+fn account_list(path: &Path) -> Result<readers::books::AccountTypes, String> {
+    let bytes = bytes_of(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    readers::books::AccountTypes::read(&bytes, readers::csv::CURRENCY)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 // The fingerprint key, read or made only for a bank file, whose account fingerprints it keys: reading any other kind
 // keeps nothing on disk.
 fn key_for(kind: Kind, key: &key::KeyArgs) -> Result<[u8; 32], String> {
@@ -145,14 +173,24 @@ fn run(cli: Cli) -> Result<(), String> {
             file,
             kind: k,
             currency,
+            accounts,
         } => {
             let bytes = bytes_of(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-            let out = match currency {
-                Some(c) if readers::books::names_a_report(&bytes) => {
+            let out = match (accounts, currency) {
+                (Some(_), Some(_)) => {
+                    return Err(
+                        "--accounts reads a QuickBooks ledger as USD; give it without --currency"
+                            .into(),
+                    );
+                }
+                (Some(list), None) => {
+                    readers::check::books_with_accounts(&bytes, &account_list(&list)?)
+                }
+                (None, Some(c)) if readers::books::names_a_report(&bytes) => {
                     readers::check::books_in(&bytes, &c.to_ascii_uppercase())
                 }
-                Some(_) => return Err("--currency in check reads a books file".into()),
-                None => read::checked(&bytes, kind(&k), today),
+                (None, Some(_)) => return Err("--currency in check reads a books file".into()),
+                (None, None) => read::checked(&bytes, kind(&k), today),
             };
             println!(
                 "{}",
@@ -166,10 +204,17 @@ fn run(cli: Cli) -> Result<(), String> {
             mask,
             format: _,
             schema_version,
+            accounts,
             csv,
             key,
         } => {
             let bytes = bytes_of(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            if let Some(list) = accounts {
+                if !matches!(kind(&k), None | Some(Kind::Books)) || csv.given() {
+                    return Err("--accounts reads a QuickBooks general ledger, as books".into());
+                }
+                return print_ledger(&file, &bytes, &list, schema_version, mask);
+            }
             // --currency alone, on a books file: the books' currency, never a bank CSV option.
             if let Some(c) = csv.currency.as_deref().filter(|_| {
                 !csv.given_besides_currency()
