@@ -1179,6 +1179,7 @@ impl Reader<'_> {
                         "the trial balance does not balance: its debits and credits differ",
                     ));
                 }
+                self.tb_total(all, &book.accounts)?;
             }
             Report::AccountList => (book.accounts, book.footer_rows) = self.list(rows, footer_rows),
             Report::ArAgingSummary => {
@@ -1554,13 +1555,91 @@ impl Reader<'_> {
     }
 
     fn as_of(&self) -> Result<Date, Error> {
-        let (title, (p, format)) = (self.head.title, self.d.as_of);
-        title
-            .find(p)
-            .and_then(|i| date(title[i + p.len()..].lines().next()?.trim(), format))
+        let title = self.head.title;
+        // Each wording with its own date form: Xero UK writes As at 31 December 2026, Xero US As of December 31, 2026.
+        let forms: &[(&str, &str)] = if self.d.system == System::Xero {
+            &[self.d.as_of, xero::US_AS_OF]
+        } else {
+            &[self.d.as_of]
+        };
+        forms
+            .iter()
+            .find_map(|(p, format)| {
+                let i = title.find(p)?;
+                date(title[i + p.len()..].lines().next()?.trim(), format)
+            })
             .ok_or_else(|| {
                 refuse("a trial balance names the day it stands at in its title, such as As of October 31, 2026")
             })
+    }
+
+    // The report's own total row, when it has one: its debit and its credit are each the account rows' sum, or a SUM
+    // formula over exactly those rows. A trial balance with no total row is read as before.
+    fn tb_total(&self, all: &Rows, accounts: &[Account]) -> Result<(), Error> {
+        let total = |row: &[String]| {
+            row.iter()
+                .take(2)
+                .any(|c| c.trim().eq_ignore_ascii_case("total"))
+        };
+        let Some((line, row)) = all.iter().rev().find(|(_, r)| total(r)) else {
+            return Ok(());
+        };
+        let lines: HashSet<usize> = accounts.iter().map(|a| a.line).collect();
+        let (Some(first), Some(last)) = (lines.iter().min(), lines.iter().max()) else {
+            return Ok(());
+        };
+        let places = places(&self.currency);
+        let read = |text: &str, at_line: usize| -> Result<i64, Error> {
+            if text.is_empty() {
+                return Ok(0);
+            }
+            amount(text, Some(','), '.', places).ok_or_else(|| {
+                at(
+                    at_line,
+                    "a debit or credit is not an amount Quarter can read",
+                )
+            })
+        };
+        for (names, side) in [(self.d.debit, "debit"), (self.d.credit, "credit")] {
+            let Some(col) = self.col(names) else {
+                continue;
+            };
+            let mut want = 0_i64;
+            for (n, r) in all.iter().filter(|(n, _)| lines.contains(n)) {
+                want = want
+                    .checked_add(read(cell(r, Some(col)), *n)?)
+                    .ok_or_else(|| at(*n, "the amounts are too large to add up"))?;
+            }
+            let text = cell(row, Some(col));
+            if let Some(formula) = text.strip_prefix('=') {
+                if aging::summed(formula, col) != Some((*first, *last)) {
+                    return Err(at(
+                        *line,
+                        &format!(
+                            "the total row's {side} is the formula {text}, which does not add exactly the account \
+                             rows (lines {first} to {last}); open the file in Excel and save it again"
+                        ),
+                    ));
+                }
+                continue;
+            }
+            let stated = read(text, *line)?;
+            if stated != want {
+                let shown = |m: i64| {
+                    let t = major(u128::from(m.unsigned_abs()), places);
+                    if m < 0 { format!("-{t}") } else { t }
+                };
+                return Err(at(
+                    *line,
+                    &format!(
+                        "the total row says the {side}s are {}, but the account rows add up to {}",
+                        shown(stated),
+                        shown(want)
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn balances(

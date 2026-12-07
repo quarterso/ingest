@@ -1751,3 +1751,96 @@ fn the_real_demo_company_agings_read_when_given() {
         917_263
     );
 }
+
+// A Xero US trial balance: year-to-date debit and credit columns, the day As of in its title, a comparison column for a
+// past day that is never read, and a Total row of SUM formulas Xero saves as 0. Every name and amount is invented.
+const XERO_US_TB: &str = "xero-us-trial-balance.xlsx";
+
+#[test]
+fn a_xero_us_trial_balance_reads_its_year_to_date_columns_only() {
+    let b = aging(&aging_text(XERO_US_TB));
+    assert_eq!((b.system, b.report), (System::Xero, Report::TrialBalance));
+    assert_eq!(b.as_of, Some(date!(2026 - 12 - 31)));
+    assert_eq!(b.accounts.len(), 12);
+    let balance = |name: &str| {
+        b.accounts
+            .iter()
+            .find(|a| a.name == name)
+            .and_then(|a| a.balance_minor)
+            .unwrap()
+    };
+    // A bank account at a credit balance stays a credit; Wages is its year-to-date debit, not the comparison column.
+    assert_eq!(balance("Operating Account"), -12_040);
+    assert_eq!(balance("Wages"), 638_000);
+    assert_eq!(b.accounts[0].line, 6);
+    let debits: i64 = b
+        .accounts
+        .iter()
+        .filter_map(|a| a.balance_minor)
+        .filter(|m| *m > 0)
+        .sum();
+    assert_eq!(debits, 2_365_595);
+    // The comparison column is never read: changing it changes nothing.
+    let other = aging(&planted(XERO_US_TB, "-1172.05", "99999"));
+    assert_eq!(
+        other
+            .accounts
+            .iter()
+            .map(|a| a.balance_minor)
+            .collect::<Vec<_>>(),
+        b.accounts
+            .iter()
+            .map(|a| a.balance_minor)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_trial_balance_total_row_must_equal_its_account_rows() {
+    refused(
+        &planted(XERO_US_TB, "=SUM(D6:D17)", "=SUM(D7:D17)"),
+        "line 18: the total row's debit is the formula =SUM(D7:D17), which does not add exactly the account rows \
+         (lines 6 to 17)",
+    );
+    refused(
+        &planted(XERO_US_TB, "=SUM(E6:E17)", "23655.94"),
+        "line 18: the total row says the credits are 23,655.94, but the account rows add up to 23,655.95",
+    );
+    let stated = aging(&planted(XERO_US_TB, "=SUM(E6:E17)", "23655.95"));
+    assert_eq!(stated.accounts.len(), 12);
+    // A QuickBooks TOTAL row is checked the same way.
+    let tb = String::from_utf8(sample("quickbooks-trial-balance.csv")).unwrap();
+    assert_eq!(
+        tb.matches("TOTAL,\"$283,300.00\",\"$283,300.00\"").count(),
+        1
+    );
+    refused(
+        &tb.replace(
+            "TOTAL,\"$283,300.00\",\"$283,300.00\"",
+            "TOTAL,\"$283,300.01\",\"$283,300.00\"",
+        ),
+        "the total row says the debits are 283,300.01, but the account rows add up to 283,300.00",
+    );
+}
+
+// The vendor's own export, read only when QUARTER_REAL_EXPORTS names the folder holding it; never in this repository.
+#[test]
+fn the_real_xero_us_trial_balance_reads_when_given() {
+    let Ok(dir) = std::env::var("QUARTER_REAL_EXPORTS") else {
+        eprintln!("skipped: set QUARTER_REAL_EXPORTS to the folder of real demo-company exports");
+        return;
+    };
+    let bytes = std::fs::read(format!("{dir}/xero-demo-us-trial-balance-2026-12-31.xlsx")).unwrap();
+    let text = String::from_utf8(crate::xlsx::to_csv(&bytes).unwrap().unwrap()).unwrap();
+    let b = aging(&text);
+    assert_eq!((b.system, b.report), (System::Xero, Report::TrialBalance));
+    assert_eq!(b.as_of, Some(date!(2026 - 12 - 31)));
+    assert_eq!(b.accounts.len(), 28);
+    let debits: i64 = b
+        .accounts
+        .iter()
+        .filter_map(|a| a.balance_minor)
+        .filter(|m| *m > 0)
+        .sum();
+    assert_eq!(debits, 5_553_210);
+}
