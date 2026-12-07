@@ -611,10 +611,10 @@ pub fn read_given(bytes: &[u8], given: &Given) -> Result<Book, Error> {
                     placed: None,
                 };
                 reader.date_format = reader.date_form(&rows[i + 1..], given.date_format)?;
-                if report == Report::GeneralLedger && distribution::layout(&head) {
-                    let accounts = given
-                        .accounts
-                        .ok_or_else(|| refuse(distribution::NEEDS_LIST))?;
+                if let Some(accounts) = given
+                    .accounts
+                    .filter(|_| report == Report::GeneralLedger && distribution::layout(&head))
+                {
                     reader.placed = Some(reader.place(&rows[i + 1..], accounts)?);
                 }
                 return reader.book(report, &rows[i + 1..]);
@@ -1265,9 +1265,7 @@ impl Reader<'_> {
                 return Ok(book);
             }
         }
-        if let Some(placed) = &self.placed {
-            placed.notes(&mut book);
-        }
+        self.placed.iter().for_each(|p| p.notes(&mut book));
         if book.accounts.is_empty() && book.span.is_none() {
             return Err(refuse("no row after the header names an account"));
         }
@@ -1358,8 +1356,7 @@ impl Reader<'_> {
             let heading = filled.len() == 1
                 && (account_at.is_none()
                     || (report == Report::GeneralLedger
-                        && (cell(row, account_at) == *first
-                            || (self.placed.is_some() && cell(row, Some(0)) == *first))));
+                        && (cell(row, account_at) == *first || cell(row, Some(0)) == *first)));
             if day.is_none() && heading {
                 section = self.heading(row, first, &mut open);
                 continue;
@@ -1520,6 +1517,11 @@ impl Reader<'_> {
                 ),
                 natural.unwrap_or_default(),
             ),
+            // QuickBooks Online's current ledger writes each amount in its account's own sense: with no types, name the
+            // Account List export it needs rather than a transaction.
+            (_, false) if natural.is_none() && distribution::layout(self.head) => {
+                return Err(refuse(distribution::NEEDS_LIST));
+            }
             (_, false) => {
                 // The reading nearer to balancing names the transaction that stops it.
                 let near = natural

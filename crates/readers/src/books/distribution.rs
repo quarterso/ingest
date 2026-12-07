@@ -157,7 +157,7 @@ impl Reader<'_> {
                 if stamp(first) || first.eq_ignore_ascii_case("total") {
                     continue;
                 }
-                let path = self.heading_path(first, line, &open, accounts)?;
+                let path = heading_path(first, line, &open, accounts)?;
                 match path.rsplit_once(':') {
                     Some((parent, _)) => {
                         let k = open.iter().rposition(|o| o == parent).map_or(0, |k| k + 1);
@@ -209,45 +209,6 @@ impl Reader<'_> {
             placed.by_line.insert(line, path);
         }
         Ok(placed)
-    }
-
-    // A heading's full path: the Account List account with this last name whose parent is the deepest heading still
-    // open, else the one top-level account with this name.
-    fn heading_path(
-        &self,
-        name: &str,
-        line: usize,
-        open: &[String],
-        accounts: &AccountTypes,
-    ) -> Result<String, Error> {
-        let candidates: Vec<&String> = accounts.sides.keys().filter(|p| leaf(p) == name).collect();
-        let under = candidates
-            .iter()
-            .filter_map(|p| {
-                let (parent, _) = p.rsplit_once(':')?;
-                open.iter().rposition(|o| o == parent).map(|k| (k, *p))
-            })
-            .max_by_key(|(k, _)| *k)
-            .map(|(_, p)| p.clone());
-        if let Some(p) = under {
-            return Ok(p);
-        }
-        match candidates
-            .iter()
-            .filter(|p| !p.contains(':'))
-            .collect::<Vec<_>>()
-            .as_slice()
-        {
-            [p] => Ok((**p).clone()),
-            _ => Err(at(
-                line,
-                &format!(
-                    "the heading {} is no single account in the Account List under the headings above it; give the \
-                     Account List exported with this ledger",
-                    crate::mask(name)
-                ),
-            )),
-        }
     }
 
     // A Total for row: equal to its account's own rows, or with sub-accounts to all of them.
@@ -344,5 +305,43 @@ impl Reader<'_> {
             ));
         }
         Ok(())
+    }
+}
+
+// A heading's full path: the Account List account with this last name whose parent is the deepest heading still
+// open, else the one top-level account with this name.
+fn heading_path(
+    name: &str,
+    line: usize,
+    open: &[String],
+    accounts: &AccountTypes,
+) -> Result<String, Error> {
+    let candidates: Vec<&String> = accounts.sides.keys().filter(|p| leaf(p) == name).collect();
+    let under = candidates
+        .iter()
+        .filter_map(|p| {
+            let (parent, _) = p.rsplit_once(':')?;
+            open.iter().rposition(|o| o == parent).map(|k| (k, *p))
+        })
+        .max_by_key(|(k, _)| *k)
+        .map(|(_, p)| p.clone());
+    if let Some(p) = under {
+        return Ok(p);
+    }
+    match candidates
+        .iter()
+        .filter(|p| !p.contains(':'))
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        [p] => Ok((**p).clone()),
+        _ => Err(at(
+            line,
+            &format!(
+                "the heading {} is no single account in the Account List under the headings above it; give the \
+                 Account List exported with this ledger",
+                crate::mask(name)
+            ),
+        )),
     }
 }
