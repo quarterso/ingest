@@ -307,6 +307,16 @@ pub fn read_file(
     })
 }
 
+// A QuickBooks general ledger read with its Account List (--accounts): its ledger lines, in each account's side.
+pub fn read_books_with(bytes: &[u8], accounts: &books::AccountTypes) -> Result<Read, Error> {
+    let book = books::read_with_accounts(bytes, csv::CURRENCY, accounts)?;
+    Ok(Read {
+        lines: ledger(&book),
+        statements: Vec::new(),
+        summary: Value::Null,
+    })
+}
+
 // A ledger's lines, and the opening balances an Account Transactions report states (never ledger lines), in row
 // order. A line whose entry the reader had to work out says how: entry_basis "paired" or "single".
 fn ledger(book: &books::Book) -> Vec<Value> {
@@ -558,6 +568,31 @@ mod tests {
             (&sales["record"]["side"], &sales["record"]["as_of"]),
             (&json!("credit"), &json!("2026-10-31"))
         );
+    }
+
+    #[test]
+    fn a_quickbooks_ledger_reads_and_checks_with_its_account_list() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/books");
+        let gl = crate::bytes_of(&dir.join("quickbooks-general-ledger-distribution.csv")).unwrap();
+        let list = crate::bytes_of(&dir.join("quickbooks-account-list-types.csv")).unwrap();
+        let types = readers::books::AccountTypes::read(&list, csv::CURRENCY).unwrap();
+        let got = read_books_with(&gl, &types).unwrap();
+        let bill = got
+            .lines
+            .iter()
+            .find(|v| v["record"]["account"] == "Supplies:Plants and Soil")
+            .unwrap();
+        assert_eq!(bill["line"], 40);
+        assert_eq!(bill["record"]["amount_minor"], 12_000);
+        assert_eq!(bill["record"]["type"], "ledger_line");
+        let out = readers::check::books_with_accounts(&gl, &types);
+        assert_eq!(out["reads_as"][0]["kind"], "books");
+        assert_eq!(out["problems"], json!([]));
+        assert_eq!(out["notes"].as_array().map(Vec::len), Some(2));
+        // Without the list, check says which export the ledger needs.
+        let plain = checked(&gl, Some(Kind::Books), time::macros::date!(2026 - 12 - 02));
+        let why = plain["problems"][0]["why"].as_str().unwrap();
+        assert!(why.contains("give it with --accounts FILE"), "{why}");
     }
 
     #[test]

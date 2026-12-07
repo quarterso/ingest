@@ -1200,6 +1200,7 @@ fn read_typed(text: &str, date_format: Option<&str>) -> Result<Book, Error> {
         currency: "USD",
         date_format,
         kind: &typed,
+        accounts: None,
     };
     read_given(text.as_bytes(), &given)
 }
@@ -1273,6 +1274,7 @@ fn a_ledger_balanced_in_neither_sense_is_refused_by_transaction_and_its_debit_an
         currency: "USD",
         date_format: None,
         kind: &wrong,
+        accounts: None,
     };
     let why = read_given(month(Written::OwnSense).as_bytes(), &given)
         .err()
@@ -1305,6 +1307,7 @@ fn a_ledger_both_senses_balance_with_different_lines_is_refused_and_its_columns_
         currency: "USD",
         date_format: None,
         kind: &kinds,
+        accounts: None,
     };
     let why = read_given(text.as_bytes(), &given)
         .err()
@@ -2126,4 +2129,263 @@ fn the_real_xero_account_transactions_read_when_given() {
         .filter(|p| p.basis == Some("paired"))
         .count();
     assert_eq!((paired, b.postings.len() - paired), (168, 136));
+}
+
+// QuickBooks Online's current general ledger, with a Distribution account column and each amount in its account's own
+// sense, read with its Account List. Both invented, in the real layouts.
+const QB_GL_NOW: &str = "quickbooks-general-ledger-distribution.csv";
+const QB_ACCOUNT_LIST: &str = "quickbooks-account-list-types.csv";
+
+fn list() -> super::AccountTypes {
+    super::AccountTypes::read(&sample(QB_ACCOUNT_LIST), "USD").unwrap()
+}
+
+fn with_list(text: &str) -> Result<Book, Error> {
+    super::read_with_accounts(text.as_bytes(), "USD", &list())
+}
+
+#[test]
+fn the_quickbooks_account_list_reads_its_types_and_checks_its_total() {
+    let b = book(QB_ACCOUNT_LIST);
+    assert_eq!(
+        (b.system, b.report),
+        (System::QuickBooks, Report::AccountList)
+    );
+    assert_eq!(b.accounts.len(), 10);
+    assert_eq!(b.accounts[6].name, "Garden Services:Plants and Soil");
+    let types = list();
+    assert_eq!(
+        types.side("Accounts Payable (A/P)").as_deref(),
+        Some("credit")
+    );
+    assert_eq!(
+        types.side("Supplies:Plants and Soil").as_deref(),
+        Some("debit")
+    );
+    assert_eq!(
+        types.side("Garden Services:Plants and Soil").as_deref(),
+        Some("credit")
+    );
+    refused(
+        &planted(QB_ACCOUNT_LIST, "\"$10,754.60\"", "\"$10,754.61\""),
+        "line 15: the Account List's TOTAL says 10,754.61, but its accounts' Total balances add up to 10,754.60",
+    );
+    let odd = planted(
+        QB_ACCOUNT_LIST,
+        "Utilities,Expenses,",
+        "Utilities,Mystery Type,",
+    );
+    let Err(e) = super::AccountTypes::read(odd.as_bytes(), "USD") else {
+        panic!("an unknown type was read");
+    };
+    assert!(
+        e.to_string().contains(
+            "line 14: the Account List gives Utilities the type Mystery Type, which is not in Quarter's table"
+        ),
+        "{e}"
+    );
+    let Err(e) = super::AccountTypes::read(&sample("quickbooks-trial-balance.csv"), "USD") else {
+        panic!("a trial balance was taken as an account list");
+    };
+    assert!(
+        e.to_string()
+            .contains("--accounts takes the QuickBooks Online Account List"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_quickbooks_ledger_in_account_sense_is_refused_without_its_account_list() {
+    refused(
+        &aging_text(QB_GL_NOW),
+        "import the account list first: in QuickBooks Online open Reports, run Account List, export it as CSV, and \
+         give it with --accounts FILE",
+    );
+}
+
+#[test]
+fn a_quickbooks_ledger_reads_each_account_by_its_full_path_and_side() {
+    let b = with_list(&aging_text(QB_GL_NOW)).unwrap();
+    assert_eq!(
+        (b.system, b.report),
+        (System::QuickBooks, Report::GeneralLedger)
+    );
+    let net: BTreeMap<&str, i64> = b.postings.iter().fold(BTreeMap::new(), |mut m, p| {
+        *m.entry(p.account.as_str()).or_default() += p.amount_minor;
+        m
+    });
+    // Debits positive, whatever the account's own sense: a bill credits Accounts Payable, and the two Plants and Soil
+    // accounts under different parents stay apart.
+    assert_eq!(
+        net,
+        BTreeMap::from([
+            ("Accounts Payable (A/P)", -6_000),
+            ("Accounts Receivable (A/R)", 30_000),
+            ("Checking", 524_460),
+            ("Garden Services", -45_000),
+            ("Garden Services:Plants and Soil", -30_000),
+            ("Inventory Asset", 7_500),
+            ("Opening Balance Equity", -507_500),
+            ("Supplies:Plants and Soil", 12_000),
+            ("Utilities", 14_540),
+        ])
+    );
+    assert_eq!(net.values().sum::<i64>(), 0);
+    assert_eq!(
+        b.notes,
+        [
+            "2 Inventory Adjust row(s) have no Amount (inventory quantity, no money): not read as lines",
+            "1 line(s) have an empty Split: each is grouped into its transaction by date, type, number and name"
+        ]
+    );
+    // The empty-Split bill is one entry of two lines; the blank Inventory Adjust rows are no line.
+    let bill: Vec<i64> = b
+        .postings
+        .iter()
+        .filter(|p| p.day == date!(2026 - 09 - 15))
+        .map(|p| p.amount_minor)
+        .collect();
+    assert_eq!(bill, [-6_000, 6_000]);
+    assert!(b.postings.iter().all(|p| p.amount_minor != 0));
+}
+
+#[test]
+fn a_quickbooks_ledger_checks_every_total_and_distribution_account() {
+    let gl = aging_text(QB_GL_NOW);
+    let plant = |from: &str, to: &str| {
+        assert_eq!(gl.matches(from).count(), 1, "{from}");
+        gl.replacen(from, to, 1)
+    };
+    let why = |text: String| with_list(&text).err().unwrap().to_string();
+    assert!(
+        why(plant(
+            "Total for Garden Services with sub-accounts,,,,,,,,$750.00",
+            "Total for Garden Services with sub-accounts,,,,,,,,$750.01"
+        ))
+        .contains(
+            "line 37: the Total for Garden Services row says 750.01, but its rows add up to 750.00"
+        )
+    );
+    assert!(
+        why(plant(
+            "Total for Garden Services,,,,,,,,$450.00",
+            "Total for Garden Services,,,,,,,,$750.00"
+        ))
+        .contains(
+            "line 33: the Total for Garden Services row says 750.00, but its rows add up to 450.00"
+        )
+    );
+    assert!(
+        why(plant(
+            ",Plants and Soil,08/02/2026",
+            ",Plants & Soil,08/02/2026"
+        ))
+        .contains(
+            "line 40: the Distribution account Plants & Soil is not the account its heading names \
+             (Supplies:Plants and Soil)"
+        )
+    );
+    assert!(
+        why(plant("Utilities,,,,,,,,,", "Utility,,,,,,,,,"))
+            .contains("line 43: the heading Utility is no single account in the Account List")
+    );
+}
+
+// A blank Amount is never 0: only an Inventory Adjust row may have one, and it is set aside and counted.
+#[test]
+fn a_blank_amount_is_refused_unless_the_row_is_an_inventory_adjust() {
+    let gl = aging_text(QB_GL_NOW);
+    let from = ",Checking,09/01/2026,Expense,22,Delta Power & Light,,Utilities,-85.40,\"5,244.60\"";
+    assert_eq!(gl.matches(from).count(), 1);
+    let blank = gl.replacen(
+        from,
+        ",Checking,09/01/2026,Expense,22,Delta Power & Light,,Utilities,,\"5,244.60\"",
+        1,
+    );
+    assert_eq!(
+        with_list(&blank).err().unwrap().to_string(),
+        "refusing this CSV file: line 10: this Expense row has a blank Amount; Quarter reads a blank Amount only on an Inventory Adjust row, \
+         never as 0"
+    );
+    // The two blank Inventory Adjust rows (lines 18 and 28) are skipped and counted, and are not lines.
+    let b = with_list(&gl).unwrap();
+    assert_eq!(
+        b.notes[0],
+        "2 Inventory Adjust row(s) have no Amount (inventory quantity, no money): not read as lines"
+    );
+    assert_eq!(
+        b.postings
+            .iter()
+            .filter(|p| p.day == date!(2026 - 10 - 01))
+            .map(|p| p.amount_minor)
+            .collect::<Vec<_>>(),
+        [7_500, -7_500]
+    );
+}
+
+// A heading names an account and holds no money: it is not a line, even with a blank Amount.
+#[test]
+fn a_quickbooks_heading_row_is_not_a_line() {
+    let b = with_list(&aging_text(QB_GL_NOW)).unwrap();
+    let rows = aging_text(QB_GL_NOW)
+        .lines()
+        .filter(|l| l.starts_with(',') && !l.starts_with(",Distribution"))
+        .count();
+    // Each posting comes from a row that begins with an empty first cell, less the two blank Inventory Adjust rows.
+    assert_eq!(b.postings.len(), rows - 2);
+    assert!(b.postings.iter().all(|p| p.amount_minor != 0));
+}
+
+// The vendor's own exports, read only when QUARTER_REAL_EXPORTS names the folder holding them; never in this repository.
+#[test]
+fn the_real_quickbooks_ledger_reads_with_its_account_list_when_given() {
+    let Ok(dir) = std::env::var("QUARTER_REAL_EXPORTS") else {
+        eprintln!("skipped: set QUARTER_REAL_EXPORTS to the folder of real demo-company exports");
+        return;
+    };
+    let file = |name: &str| std::fs::read(format!("{dir}/{name}")).unwrap();
+    let list = super::AccountTypes::read(
+        &file("quickbooks-sample-account-list-2026-12-06.csv"),
+        "USD",
+    )
+    .unwrap();
+    let b = super::read_with_accounts(
+        &file("quickbooks-sample-general-ledger-2026-01-01-to-2026-12-06.csv"),
+        "USD",
+        &list,
+    )
+    .unwrap();
+    let net: BTreeMap<String, i64> = b.postings.iter().fold(BTreeMap::new(), |mut m, p| {
+        *m.entry(p.account.clone()).or_default() += p.amount_minor;
+        m
+    });
+    assert_eq!(net.values().sum::<i64>(), 0);
+    let tb = read(
+        &file("quickbooks-sample-trial-balance-2026-12-06.csv"),
+        "USD",
+    )
+    .unwrap();
+    let differ: Vec<String> = tb
+        .accounts
+        .iter()
+        .filter(|a| net.get(&a.name).copied().unwrap_or(0) != a.balance_minor.unwrap_or(0))
+        .map(|a| a.name.clone())
+        .collect();
+    assert_eq!(differ, Vec::<String>::new());
+    assert_eq!((b.postings.len(), net.len()), (298, 46));
+    assert_eq!(
+        (
+            net["Checking"],
+            net["Accounts Receivable (A/R)"],
+            net["Accounts Payable (A/P)"]
+        ),
+        (120_100, 528_152, -160_267)
+    );
+    assert_eq!(
+        b.notes,
+        [
+            "8 Inventory Adjust row(s) have no Amount (inventory quantity, no money): not read as lines",
+            "40 line(s) have an empty Split: each is grouped into its transaction by date, type, number and name"
+        ]
+    );
 }
