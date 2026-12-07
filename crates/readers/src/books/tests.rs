@@ -363,7 +363,7 @@ fn an_unbalanced_trial_balance_reads_and_says_by_how_much() {
     .unwrap();
     assert_eq!(b.accounts.len(), 2);
     assert_eq!(b.out_of_balance_minor, 19_595_958);
-    assert!(b.notes.is_empty());
+    assert_eq!(b.notes, Vec::<String>::new());
     assert_eq!(
         super::out_of_balance(b.out_of_balance_minor, &b.currency).as_deref(),
         Some("debits exceed credits by 195,959.58 USD")
@@ -385,7 +385,7 @@ fn a_trial_balance_with_no_total_row_reads_with_a_note() {
     assert_eq!(b.notes, [super::NO_TOTAL_ROW]);
     assert_eq!(b.out_of_balance_minor, 0);
     // And with its total row, no note.
-    assert!(aging(&text).notes.is_empty());
+    assert_eq!(aging(&text).notes, Vec::<String>::new());
 }
 
 #[test]
