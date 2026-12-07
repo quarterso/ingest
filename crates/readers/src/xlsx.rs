@@ -452,7 +452,7 @@ fn cell_value(
                 serial_date(n, date1904)
                     .map(|d| d.to_string())
                     .ok_or_else(|| {
-                        if !date1904 && n.floor() == 60.0 {
+                        if !date1904 && (60.0..61.0).contains(&n) {
                             "date serial 60 is Excel's 1900-02-29, a day that does not exist"
                                 .to_owned()
                         } else {
