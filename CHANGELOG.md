@@ -4,6 +4,8 @@ All notable changes to Quarter Ingest are recorded here. The format follows [Kee
 
 ## [Unreleased]
 
+## 0.3.7 (2026-12-06)
+
 ### Added
 
 - **A receivables aging summary reads as records.** `read` gives a QuickBooks Online A/R Aging Summary (CSV) or a Xero Accounts Receivable Aging Summary (Excel) one `aging_line` per customer row: `customer`, `parent` (the parent customer a sub-customer is listed under, else `null`), `buckets` (each age column with the label its header gives and its `amount_minor`), `total_minor`, `as_of` and `currency`, with its row as `line`. `check` counts them. The file is refused, naming the row, when a customer row's columns do not add up to its Total, when a Total for row or the report's total does not equal the customer rows under it, or when a row is one Quarter does not know. A credit stays negative. The day comes from the report's title; a file without one is refused, and today is never assumed. Read on two real exports from public demo companies, now in `fixtures/books/`.
