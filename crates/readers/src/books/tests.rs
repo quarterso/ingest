@@ -2304,7 +2304,7 @@ fn a_blank_amount_is_refused_unless_the_row_is_an_inventory_adjust() {
     );
     assert_eq!(
         with_list(&blank).err().unwrap().to_string(),
-        "line 10: this Expense row has a blank Amount; Quarter reads a blank Amount only on an Inventory Adjust row, \
+        "refusing this CSV file: line 10: this Expense row has a blank Amount; Quarter reads a blank Amount only on an Inventory Adjust row, \
          never as 0"
     );
     // The two blank Inventory Adjust rows (lines 18 and 28) are skipped and counted, and are not lines.
