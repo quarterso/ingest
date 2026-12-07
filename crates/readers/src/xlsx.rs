@@ -451,7 +451,14 @@ fn cell_value(
             if dates.get(style).copied().unwrap_or(false) {
                 serial_date(n, date1904)
                     .map(|d| d.to_string())
-                    .ok_or_else(|| format!("date serial {v} is out of range"))
+                    .ok_or_else(|| {
+                        if !date1904 && n.floor() == 60.0 {
+                            "date serial 60 is Excel's 1900-02-29, a day that does not exist"
+                                .to_owned()
+                        } else {
+                            format!("date serial {v} is out of range")
+                        }
+                    })
             } else {
                 Ok(fifteen_digits(n))
             }
@@ -459,14 +466,18 @@ fn cell_value(
     }
 }
 
-/// An Excel date serial to a date. Day 1 is 1900-01-01 (Excel's 1900-02-29 is skipped), or 1904-01-02 in the 1904
-/// date system. The time of day, if any, is dropped.
+/// An Excel date serial to a date. Day 1 is 1900-01-01, or 1904-01-02 in the 1904 date system. Serial 60 in the 1900
+/// system is Excel's 1900-02-29, a day that never was, so it is None rather than read as a neighbour. The time of day,
+/// if any, is dropped.
 fn serial_date(serial: f64, date1904: bool) -> Option<Date> {
     if !serial.is_finite() || serial < 1.0 || serial > 2_958_465.0 {
         return None;
     }
     #[allow(clippy::cast_possible_truncation)]
     let days = serial.floor() as i64;
+    if !date1904 && days == 60 {
+        return None;
+    }
     let (base, days) = if date1904 {
         (
             Date::from_calendar_date(1904, Month::January, 1).ok()?,
@@ -586,6 +597,30 @@ mod tests {
             Some("2026-11-02".into())
         );
         assert_eq!(serial_date(0.0, false), None);
+        // Excel's 1900-02-29 never was: never read as the day before or after it.
+        assert_eq!(serial_date(60.0, false), None);
+        assert_eq!(serial_date(60.5, false), None);
+        assert_eq!(
+            serial_date(60.0, true).map(|d| d.to_string()),
+            Some("1904-03-01".into())
+        );
+    }
+
+    #[test]
+    fn a_date_cell_on_excels_1900_02_29_is_refused() {
+        let sheet = |v: &str| {
+            format!(
+                "<worksheet xmlns=\"{MAIN}\"><sheetData><row r=\"1\"><c r=\"A1\" s=\"1\"><v>{v}</v></c></row>\
+                 </sheetData></worksheet>"
+            )
+        };
+        let e = sheet_rows(&sheet("60"), &[], &[false, true], false).unwrap_err();
+        assert!(
+            e.contains("date serial 60 is Excel's 1900-02-29, a day that does not exist"),
+            "{e}"
+        );
+        let next = sheet_rows(&sheet("61"), &[], &[false, true], false).unwrap();
+        assert_eq!(next, vec![(1, vec![(1, "1900-03-01".to_owned())])]);
     }
 
     #[test]

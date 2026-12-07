@@ -2043,17 +2043,29 @@ fn account_transactions_pair_rows_only_when_each_names_the_other() {
     }
 }
 
-// Xero writes each date as a day number in a date format; one with no date format reads as the same day.
+// Xero writes each date as a day number in a date format, read by the workbook's own date system: the same report from
+// a 1904 workbook reads the same days. A bare day number with no date format is refused, since once the workbook is
+// read as CSV its date system is gone and the same number is a day four years apart in the two.
 #[test]
-fn account_transactions_read_a_bare_day_number_as_its_day() {
-    let b = aging(&planted(
-        XERO_AT,
-        "2026-10-06,Harbor Lane Properties,Payment",
-        "46301,Harbor Lane Properties,Payment",
-    ));
-    assert_eq!(
-        b.postings.iter().find(|p| p.line == 9).map(|p| p.day),
-        Some(date!(2026 - 10 - 06))
+fn account_transactions_read_dates_by_the_workbooks_own_date_system() {
+    let days = |name: &str| -> Vec<(usize, time::Date)> {
+        aging(&aging_text(name))
+            .postings
+            .iter()
+            .map(|p| (p.line, p.day))
+            .collect()
+    };
+    let plain = days(XERO_AT);
+    assert_eq!(plain, days("xero-account-transactions-1904.xlsx"));
+    assert_eq!(plain[0], (9, date!(2026 - 10 - 06)));
+    refused(
+        &planted(
+            XERO_AT,
+            "2026-10-06,Harbor Lane Properties,Payment",
+            "46301,Harbor Lane Properties,Payment",
+        ),
+        "line 9: the row under 091 - Operating Account is not a line, a total or a balance Quarter knows: its Date is \
+         not a date (a bare day number with no date format is refused, since its date system is not known)",
     );
 }
 
@@ -2085,7 +2097,7 @@ fn account_transactions_check_every_total_and_closing_balance() {
             "Oct 10,Cedar Florist,Payment: Cedar Florist,INV-0103,200",
         ),
         "line 13: the row under 091 - Operating Account is not a line, a total or a balance Quarter knows: its Date \
-         is not a day number",
+         is not a date",
     );
 }
 

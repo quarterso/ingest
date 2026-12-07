@@ -39,7 +39,7 @@ def cell(ref, value, strings):
     return f'<c r="{ref}"><v>{value}</v></c>'
 
 
-def write(name, rows):
+def write(name, rows, date1904=False):
     strings = []
     out = []
     for r, values in rows:
@@ -51,7 +51,9 @@ def write(name, rows):
         "[Content_Types].xml": '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/'
         'package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/'
         'workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>',
-        "xl/workbook.xml": f'<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="{M}" xmlns:r="{R}"><sheets><sheet '
+        "xl/workbook.xml": f'<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="{M}" xmlns:r="{R}">'
+        + ('<workbookPr date1904="1"/>' if date1904 else "")
+        + '<sheets><sheet '
         'name="Report" sheetId="1" r:id="rId1"/></sheets></workbook>',
         "xl/_rels/workbook.xml.rels": '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.'
         f'openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{R}/worksheet" Target="worksheets/'
@@ -108,7 +110,7 @@ write(
 # are Excel day numbers in a date format (46301 is 2026-10-06), as Xero writes them. Planted for the pairing rule: an exact pair (rent),
 # two more exact pairs, a decoy with the same reference and amount but another related account (Birch Studio in
 # Trade Debtors), and two identical payments that could both pair with one receipt (Alder Pottery), so none pairs.
-def at_rows():
+def at_rows(shift=0):
     rows = [
         (1, ["Account Transactions"]),
         (2, ["Example Gardens Co. (US)"]),
@@ -135,7 +137,7 @@ def at_rows():
                 rows.append((r, ["", "", desc, "", 0, 0, 0, ("sum", f"(H{prev} + F{r}) - G{r}"), ""]))
             else:
                 bal = ("sum", f"(H{prev} + F{r}) - G{r}") if prev else ("sum", f"(F{r} - G{r})")
-                rows.append((r, [("day", day), contact, desc, ref, amount, dr, cr, bal, related]))
+                rows.append((r, [("day", day - shift), contact, desc, ref, amount, dr, cr, bal, related]))
             prev, r = r, r + 1
         last = r - 1
         if last == first:
@@ -178,3 +180,5 @@ def at_rows():
 
 
 write("xero-account-transactions.xlsx", at_rows())
+# The same report from a workbook in the 1904 date system: each day number is 1462 smaller for the same day.
+write("xero-account-transactions-1904.xlsx", at_rows(1462), date1904=True)

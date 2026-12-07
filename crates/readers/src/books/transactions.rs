@@ -10,8 +10,9 @@
 // The Opening Balance row is never a ledger line: it reads as the account's opening balance, as of the day before the
 // period. Each account is checked: its lines must add up to its Total row, and its opening plus its lines to its
 // stated Closing Balance, or the file is refused naming the account. Xero writes each date as an Excel day number in a
-// date format, which the workbook reader writes as 2026-10-06; a day number with no date format (46301) reads as the
-// same day, in this report only. Any other Date is refused.
+// date format, which the workbook reader turns into 2026-10-06 by the workbook's own date system (1900 or 1904). A
+// bare day number with no date format is refused: once the workbook is read as CSV its date system is gone, and the
+// same number is a day four years apart in the two systems.
 //
 // The report has no transaction id and no transaction type, so each line's `transaction_type` is null. Two rows share
 // an entry only when they pair exactly: the same day, Contact and Reference, opposite amounts, and each row's Related
@@ -21,7 +22,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use time::{Date, Duration, Month};
+use time::Date;
 
 use super::aging::{letters, referenced, summed};
 use super::{Book, Opening, Posting, Reader, Rows, cell, major, named, stated};
@@ -69,20 +70,9 @@ fn heading(text: &str) -> Option<String> {
         .then(|| name.trim().to_owned())
 }
 
-// A Date cell: the day the workbook reader wrote for a date-formatted cell (2026-10-06), or a whole Excel day number
-// in the 1900 date system with no date format (46301).
+// A Date cell: the day the workbook reader wrote for a date-formatted cell, as 2026-10-06.
 fn day_number(text: &str) -> Option<Date> {
-    if let Some(day) = date(text.trim(), "%Y-%m-%d") {
-        return Some(day);
-    }
-    let n: i64 = text
-        .trim()
-        .parse()
-        .ok()
-        .filter(|n| (61..=2_958_465).contains(n))?;
-    Date::from_calendar_date(1899, Month::December, 30)
-        .ok()?
-        .checked_add(Duration::days(n))
+    date(text.trim(), "%Y-%m-%d")
 }
 
 impl Reader<'_> {
@@ -264,8 +254,8 @@ impl Reader<'_> {
             return Err(at(
                 line,
                 &format!(
-                    "the row under {name} is not a line, a total or a balance Quarter knows: its Date is not a day \
-                     number"
+                    "the row under {name} is not a line, a total or a balance Quarter knows: its Date is not a date \
+                     (a bare day number with no date format is refused, since its date system is not known)"
                 ),
             ));
         };
