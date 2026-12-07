@@ -23,7 +23,7 @@ run_both() {
   set +e
   "$native" "$@" >"$work/n.out" 2>"$work/n.err"
   n=$?
-  node scripts/wasi-run.mjs "$wasm" "$@" >"$work/w.out" 2>"$work/w.err"
+  node --no-warnings scripts/wasi-run.mjs "$wasm" "$@" >"$work/w.out" 2>"$work/w.err"
   w=$?
   set -e
   if [ "$n" != "$w" ] || ! cmp -s "$work/n.out" "$work/w.out" || ! cmp -s "$work/n.err" "$work/w.err"; then
@@ -45,10 +45,26 @@ done
 run_both read --format jsonl --schema-version --as books \
   --accounts fixtures/books/quickbooks-account-list-types.csv fixtures/books/quickbooks-general-ledger-distribution.csv
 run_both read --format jsonl --schema-version --as books fixtures/books/quickbooks-general-ledger-distribution.csv
-run_both read --format jsonl --schema-version no-such-file.csv
+
+# The one known difference: an operating-system error carries the host's own error number (a missing file is os error
+# 2 natively and 44 under WASI). That case is compared with the number taken out, and is the only one that is.
+cases=$((cases + 1))
+set +e
+"$native" read --format jsonl --schema-version no-such-file.csv >"$work/n.out" 2>"$work/n.err"
+n=$?
+node --no-warnings scripts/wasi-run.mjs "$wasm" read --format jsonl --schema-version no-such-file.csv \
+  >"$work/w.out" 2>"$work/w.err"
+w=$?
+set -e
+sed 's/(os error [0-9]*)/(os error N)/' "$work/n.err" >"$work/n.err2"
+sed 's/(os error [0-9]*)/(os error N)/' "$work/w.err" >"$work/w.err2"
+if [ "$n" != "$w" ] || ! cmp -s "$work/n.out" "$work/w.out" || ! cmp -s "$work/n.err2" "$work/w.err2"; then
+  failed=$((failed + 1))
+  echo "DIFFERS: quarter-ingest read no-such-file.csv, beyond the os error number (exit native $n, wasm $w)"
+fi
 
 if [ "$failed" != 0 ]; then
   echo "wasm parity: $failed of $cases cases differ"
   exit 1
 fi
-echo "wasm parity: $cases cases, every one the same as the native binary"
+echo "wasm parity: $cases cases the same as the native binary, byte for byte (the missing-file case apart from the os error number)"

@@ -3,7 +3,7 @@
 // arguments, the working folder is its "." and $HOME is its /home, where the bank-file key lives. Its stdout, stderr
 // and exit status are its own, so they can be compared byte for byte with the native binary's.
 //
-//   node scripts/wasi-run.mjs target/wasm32-wasip1/release/quarter-ingest.wasm read --schema-version FILE
+//   node --no-warnings scripts/wasi-run.mjs target/wasm32-wasip1/release/quarter-ingest.wasm read --schema-version FILE
 import { readFile } from 'node:fs/promises';
 import { WASI } from 'node:wasi';
 

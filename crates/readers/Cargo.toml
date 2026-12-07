@@ -25,5 +25,10 @@ sha2.workspace = true
 thiserror.workspace = true
 time.workspace = true
 
+# WebAssembly (wasm32-wasip1) has no /usr/share/zoneinfo, so its build carries jiff's own copy of the time zone
+# database. Native builds keep reading the system's, as before.
+[target.'cfg(target_family = "wasm")'.dependencies]
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+
 [lints]
 workspace = true
