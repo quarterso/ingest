@@ -563,7 +563,7 @@ mod tests {
                 .contains("--currency CAD")
         );
         let got = read_books_in(&cad, "CAD").unwrap();
-        assert!(!got.lines.is_empty());
+        assert_eq!(got.lines.len(), 2);
         assert!(got.lines.iter().all(|v| v["record"]["currency"] == "CAD"));
         assert!(got.summary.get("currency").is_none());
         let wrong = readers::books::read_in(&cad, "EUR")

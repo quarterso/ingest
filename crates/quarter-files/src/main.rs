@@ -103,13 +103,7 @@ pub fn bytes_of(path: &Path) -> std::io::Result<Vec<u8>> {
 }
 
 // The contract first, when asked, then the records: a file that is refused prints nothing on stdout.
-fn print_read(
-    file: &Path,
-    found: Kind,
-    got: read::Read,
-    schema_version: bool,
-    mask: bool,
-) -> Result<(), String> {
+fn print_read(file: &Path, found: Kind, got: read::Read, schema_version: bool, mask: bool) {
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
     if schema_version {
         let mut head = read::contract();
@@ -131,7 +125,6 @@ fn print_read(
         }
         println!("{r}");
     }
-    Ok(())
 }
 
 // The fingerprint key, read or made only for a bank file, whose account fingerprints it keys: reading any other kind
@@ -185,7 +178,8 @@ fn run(cli: Cli) -> Result<(), String> {
             }) {
                 let got = read::read_books_in(&bytes, &c.to_ascii_uppercase())
                     .map_err(|e| e.to_string())?;
-                return print_read(&file, Kind::Books, got, schema_version, mask);
+                print_read(&file, Kind::Books, got, schema_version, mask);
+                return Ok(());
             }
             let given = match (csv.given(), kind(&k)) {
                 (false, given) => given,
@@ -201,7 +195,8 @@ fn run(cli: Cli) -> Result<(), String> {
             let key = key_for(found, &key)?;
             let got =
                 read::read_file(found, &bytes, today, &key, &csv).map_err(|e| e.to_string())?;
-            print_read(&file, found, got, schema_version, mask)
+            print_read(&file, found, got, schema_version, mask);
+            Ok(())
         }
         Command::Clean {
             file,
