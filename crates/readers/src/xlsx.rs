@@ -3,8 +3,9 @@
 //! The one visible sheet is written out row for row: CSV line N is the sheet's row N, so a record cites the row a
 //! person sees in Excel. Text comes from the shared strings or the cell itself; a number is written with the 15
 //! significant digits Excel keeps; a number in a date format is written as an ISO date (the 1900 and 1904 date systems
-//! both); TRUE and FALSE stay words. A workbook with more than one visible sheet is refused with the sheet names, never
-//! read as its first sheet. Encrypted, ZIP64 and oversized workbooks are refused. The zip is read here, with deflate
+//! both); TRUE and FALSE stay words. A formula marked to be calculated is written as its formula, as =SUM(B7:B12),
+//! never as the stale value saved with it. A workbook with more than one visible sheet is refused with the sheet
+//! names, never read as its first sheet. Encrypted, ZIP64 and oversized workbooks are refused. The zip is read here, with deflate
 //! from `miniz_oxide` and a cap on every entry, so a small file cannot expand without limit. The XML goes through
 //! roxmltree, which refuses DTDs.
 
@@ -410,6 +411,21 @@ fn cell_value(
             "it has a formula with no saved value; open the file in Excel and save it again".into(),
         );
     }
+    // A formula marked to be calculated (ca) holds a value Excel has not worked out yet: Xero saves its report totals
+    // as SUM formulas holding 0. The formula is written in place of that value, so no reader takes the 0 as an amount.
+    if let Some(f) = c
+        .children()
+        .find(|n| is(*n, "f"))
+        .filter(|f| matches!(f.attribute("ca"), Some("1" | "true")))
+    {
+        let text = f.text().unwrap_or("").trim();
+        if text.is_empty() {
+            return Err(
+                "it has a formula Excel has not calculated yet; open the file in Excel and save it again".into(),
+            );
+        }
+        return Ok(format!("={text}"));
+    }
     match c.attribute("t").unwrap_or("n") {
         "s" => {
             let i: usize = v
@@ -589,6 +605,45 @@ mod tests {
         assert_eq!(cell_ref("A1"), Some((1, 1)));
         assert_eq!(cell_ref("AB12"), Some((12, 28)));
         assert_eq!(cell_ref("A0"), None);
+    }
+
+    #[test]
+    fn a_formula_marked_to_calculate_is_its_formula_whatever_it_saved() {
+        let sheet = |f: &str| {
+            format!(
+                "<worksheet xmlns=\"{MAIN}\"><sheetData><row r=\"1\"><c r=\"A1\">{f}<v>9172.63</v></c></row>\
+                 </sheetData></worksheet>"
+            )
+        };
+        let read = |f: &str| sheet_rows(&sheet(f), &[], &[], false).unwrap();
+        // A nonzero saved value is still not read: the formula is written in its place.
+        assert_eq!(
+            read("<f ca=\"1\">SUM(B7:B12)</f>"),
+            vec![(1, vec![(1, "=SUM(B7:B12)".to_owned())])]
+        );
+        assert_eq!(
+            read("<f ca=\"true\">SUM(B7:B12)</f>"),
+            vec![(1, vec![(1, "=SUM(B7:B12)".to_owned())])]
+        );
+        // A formula not marked to calculate reads as its saved value, as before.
+        assert_eq!(
+            read("<f>SUM(B7:B12)</f>"),
+            vec![(1, vec![(1, "9172.63".to_owned())])]
+        );
+        // A marked formula with no text, shared from another cell, is refused.
+        assert!(
+            sheet_rows(
+                &sheet("<f ca=\"1\" t=\"shared\" si=\"0\"/>"),
+                &[],
+                &[],
+                false
+            )
+            .unwrap_err()
+            .contains("has not calculated yet")
+        );
+        // Through the whole CSV a reader sees, the saved number never appears.
+        let csv = String::from_utf8(write_csv(&read("<f ca=\"1\">SUM(B7:B12)</f>"))).unwrap();
+        assert_eq!(csv, "=SUM(B7:B12)\n");
     }
 
     #[test]

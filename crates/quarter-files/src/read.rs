@@ -228,8 +228,24 @@ pub fn read_file(
         Kind::Books => {
             let book = books::read(bytes, csv::CURRENCY)?;
             // A trial balance gives one line per account: debits positive, credits negative, as ledger lines are.
-            let lines = if let (books::Report::TrialBalance, Some(day)) = (book.report, book.as_of)
+            let lines = if let (books::Report::ArAgingSummary, Some(day)) =
+                (book.report, book.as_of)
             {
+                // One line per customer row; the report's total rows were checked against them and are not lines.
+                book.aging
+                    .iter()
+                    .map(|a| {
+                        let buckets: Vec<Value> = a
+                            .buckets
+                            .iter()
+                            .map(|(label, v)| json!({"label": label, "amount_minor": v}))
+                            .collect();
+                        json!({"line": a.line, "record": {"type": "aging_line", "customer": a.customer,
+                            "parent": a.parent, "buckets": buckets, "total_minor": a.total_minor,
+                            "as_of": day.to_string(), "currency": book.currency}})
+                    })
+                    .collect()
+            } else if let (books::Report::TrialBalance, Some(day)) = (book.report, book.as_of) {
                 book.accounts
                     .iter()
                     .map(|a| {
@@ -461,6 +477,39 @@ mod tests {
             (&sales["record"]["side"], &sales["record"]["as_of"]),
             (&json!("credit"), &json!("2026-10-31"))
         );
+    }
+
+    #[test]
+    fn a_real_aging_summary_reads_one_line_per_customer_citing_its_row() {
+        let got = books("quickbooks-sample-ar-aging-summary-2026-12-06.csv");
+        assert_eq!(got.len(), 17);
+        assert_eq!(
+            got[2],
+            json!({"line": 9, "record": {"type": "aging_line", "customer": "0969 Ocean View Road",
+                "parent": "Freeman Sporting Goods",
+                "buckets": [{"label": "CURRENT", "amount_minor": 47_750}, {"label": "1 - 30", "amount_minor": 0},
+                    {"label": "31 - 60", "amount_minor": 0}, {"label": "61 - 90", "amount_minor": 0},
+                    {"label": "91 AND OVER", "amount_minor": 0}],
+                "total_minor": 47_750, "as_of": "2026-12-06", "currency": "USD"}})
+        );
+        assert_eq!(got[0]["record"]["parent"], Value::Null);
+        // A workbook's record cites the Excel row.
+        let xero = books("xero-demo-us-ar-aging-summary-2026-12-31.xlsx");
+        assert_eq!(xero.len(), 6);
+        assert_eq!(
+            xero[5],
+            json!({"line": 12, "record": {"type": "aging_line", "customer": "Ridgeway University",
+                "parent": null,
+                "buckets": [{"label": "1 - 30 Days", "amount_minor": 0},
+                    {"label": "31 - 60 Days", "amount_minor": 618_750},
+                    {"label": "61 - 90 Days", "amount_minor": 0}, {"label": "Older", "amount_minor": 0}],
+                "total_minor": 618_750, "as_of": "2026-12-31", "currency": "USD"}})
+        );
+        let total: i64 = xero
+            .iter()
+            .map(|v| v["record"]["total_minor"].as_i64().unwrap())
+            .sum();
+        assert_eq!(total, 917_263);
     }
 
     #[test]

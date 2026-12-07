@@ -64,6 +64,9 @@ pub(super) const DESKTOP: Dialect = Dialect {
 };
 
 fn detect(h: &Head) -> Option<Report> {
+    if super::aging::quickbooks(h) {
+        return Some(Report::ArAgingSummary);
+    }
     let books = |names: &[&str]| h.has(names);
     if books(&["detail type"]) && books(DIALECT.list_name) {
         return Some(Report::AccountList);

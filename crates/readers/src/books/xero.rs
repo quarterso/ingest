@@ -35,6 +35,9 @@ pub(super) const DIALECT: Dialect = Dialect {
 };
 
 fn detect(h: &Head) -> Option<Report> {
+    if super::aging::xero(h) {
+        return Some(Report::ArAgingSummary);
+    }
     let has = |names: &[&str]| h.has(names);
     if has(&["*code", "code"]) && has(DIALECT.list_name) && has(DIALECT.list_type) {
         return Some(Report::AccountList);
