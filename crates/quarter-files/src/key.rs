@@ -6,8 +6,10 @@
 // nothing on disk, as every run did before the key file.
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::{ErrorKind, Read as _, Write as _};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 
 #[derive(clap::Args)]
@@ -67,6 +69,7 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
 }
 
 // A key inside a git work tree is one `git add .` away from being published, so it must be covered by an ignore rule.
+#[cfg(unix)]
 fn outside_git(path: &Path) -> Result<(), String> {
     let Some(tree) = path
         .ancestors()
@@ -93,23 +96,29 @@ fn outside_git(path: &Path) -> Result<(), String> {
     ))
 }
 
+// Under WebAssembly (wasm32-wasip1) the host chooses every folder the program can see and no git can run, so there is no
+// work tree to ask about: the key is wherever the host put it.
+#[cfg(not(unix))]
+fn outside_git(_path: &Path) -> Result<(), String> {
+    Ok(())
+}
+
 // The key's folder is made readable by its owner only, and the key is written once, never over an existing file.
 fn create(path: &Path) -> Result<(), String> {
     let shown = |e: std::io::Error| format!("{}: {e}", path.display());
     if let Some(dir) = path.parent() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .map_err(shown)?;
+        let mut dirs = DirBuilder::new();
+        dirs.recursive(true);
+        #[cfg(unix)]
+        dirs.mode(0o700);
+        dirs.create(dir).map_err(shown)?;
     }
     let key = random()?;
-    match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-    {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    match options.open(path) {
         Ok(mut file) => {
             writeln!(file, "{}", hex::encode(key)).map_err(shown)?;
             file.sync_all().map_err(shown)

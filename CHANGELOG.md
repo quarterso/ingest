@@ -4,6 +4,10 @@ All notable changes to Quarter Ingest are recorded here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **quarter-ingest builds for WebAssembly (`wasm32-wasip1`).** The same `main`, the same arguments and the same output, for a web page to run with no upload. `scripts/wasm-parity.sh` runs `read --schema-version` and `check` on every fixture, books files `--as books`, and the QuickBooks ledger with its Account List, through the native binary and through the `.wasm` under Node's WASI, and fails on any difference in stdout, stderr or exit status: 192 cases the same. The one difference it allows is the number in an operating-system error (a missing file is os error 2 natively, 44 under WASI). The WebAssembly build carries the time zone database (`jiff-tzdb`), since it has no `/usr/share/zoneinfo`; without it every processor report was refused there. Native builds are unchanged: the file mode checks on the key file and the git work-tree check run only on Unix, as before. CI builds it and runs the parity check on every pull request, and a release attaches `quarter-ingest-VERSION-wasm32-wasip1.wasm`, checksummed and attested, only after the same check passes.
+
 ### Security
 
 - **serde_json 1.0.157**, for RUSTSEC-2026-0649 (deserializing a `RawValue` from a `Map` skipped JSON validation). Quarter Ingest never builds a `RawValue`, so no output changes; the dependency check fails on the advisory, so the lock moves.

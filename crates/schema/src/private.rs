@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
+#[cfg(unix)]
 use std::process::Command;
 
 #[derive(Debug, thiserror::Error)]
@@ -11,6 +13,7 @@ pub enum Unreadable {
     Refused(String),
 }
 
+#[cfg(unix)]
 pub fn read_private(path: &Path) -> Result<String, Unreadable> {
     let file = std::fs::File::open(path)?;
     let meta = file.metadata()?;
@@ -24,7 +27,15 @@ pub fn read_private(path: &Path) -> Result<String, Unreadable> {
     Ok(std::io::read_to_string(file)?)
 }
 
+// A target with no file modes (wasm32-wasip1, where the files are the ones the page that runs it holds in memory) has
+// no group or other reader to refuse, so the file is read as it is.
+#[cfg(not(unix))]
+pub fn read_private(path: &Path) -> Result<String, Unreadable> {
+    Ok(std::fs::read_to_string(path)?)
+}
+
 // std cannot read a macOS ACL, so ls lists it; on Linux an ACL shows in the group bits.
+#[cfg(unix)]
 fn listed_acl(path: &Path, ino: u64) -> Result<bool, Unreadable> {
     let out = Command::new("/bin/ls")
         .arg("-ldeiq")
@@ -41,7 +52,7 @@ fn listed_acl(path: &Path, ino: u64) -> Result<bool, Unreadable> {
     Ok(text.lines().count() > 1)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
