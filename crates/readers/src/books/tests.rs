@@ -2043,6 +2043,20 @@ fn account_transactions_pair_rows_only_when_each_names_the_other() {
     }
 }
 
+// Xero writes each date as a day number in a date format; one with no date format reads as the same day.
+#[test]
+fn account_transactions_read_a_bare_day_number_as_its_day() {
+    let b = aging(&planted(
+        XERO_AT,
+        "2026-10-06,Harbor Lane Properties,Payment",
+        "46301,Harbor Lane Properties,Payment",
+    ));
+    assert_eq!(
+        b.postings.iter().find(|p| p.line == 9).map(|p| p.day),
+        Some(date!(2026 - 10 - 06))
+    );
+}
+
 #[test]
 fn account_transactions_check_every_total_and_closing_balance() {
     refused(
@@ -2067,8 +2081,8 @@ fn account_transactions_check_every_total_and_closing_balance() {
     refused(
         &planted(
             XERO_AT,
-            "46305,Cedar Florist,Payment: Cedar Florist,INV-0103,200",
             "2026-10-10,Cedar Florist,Payment: Cedar Florist,INV-0103,200",
+            "Oct 10,Cedar Florist,Payment: Cedar Florist,INV-0103,200",
         ),
         "line 13: the row under 091 - Operating Account is not a line, a total or a balance Quarter knows: its Date \
          is not a day number",

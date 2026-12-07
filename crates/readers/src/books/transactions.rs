@@ -9,8 +9,9 @@
 //
 // The Opening Balance row is never a ledger line: it reads as the account's opening balance, as of the day before the
 // period. Each account is checked: its lines must add up to its Total row, and its opening plus its lines to its
-// stated Closing Balance, or the file is refused naming the account. The Date column holds Excel day numbers with no
-// date format (46301 is 2026-10-06); in this report only, a whole day number reads as that day, and nothing else does.
+// stated Closing Balance, or the file is refused naming the account. Xero writes each date as an Excel day number in a
+// date format, which the workbook reader writes as 2026-10-06; a day number with no date format (46301) reads as the
+// same day, in this report only. Any other Date is refused.
 //
 // The report has no transaction id and no transaction type, so each line's `transaction_type` is null. Two rows share
 // an entry only when they pair exactly: the same day, Contact and Reference, opposite amounts, and each row's Related
@@ -25,7 +26,7 @@ use time::{Date, Duration, Month};
 use super::aging::{letters, referenced, summed};
 use super::{Book, Opening, Posting, Reader, Rows, cell, major, named, stated};
 use crate::Error;
-use crate::csv::{amount, at, refuse};
+use crate::csv::{amount, at, date, refuse};
 use crate::places;
 
 const NOTHING: &str = "no transactions within this period";
@@ -68,8 +69,12 @@ fn heading(text: &str) -> Option<String> {
         .then(|| name.trim().to_owned())
 }
 
-// A whole Excel day number in the 1900 date system, as the report writes its dates.
+// A Date cell: the day the workbook reader wrote for a date-formatted cell (2026-10-06), or a whole Excel day number
+// in the 1900 date system with no date format (46301).
 fn day_number(text: &str) -> Option<Date> {
+    if let Some(day) = date(text.trim(), "%Y-%m-%d") {
+        return Some(day);
+    }
     let n: i64 = text
         .trim()
         .parse()
@@ -307,7 +312,7 @@ impl Reader<'_> {
                     .to_ascii_uppercase()
                     .strip_prefix("SUM(")
                     .and_then(|f| f.strip_suffix(')'))
-                    .map(|list| {
+                    .and_then(|list| {
                         list.split(',')
                             .map(|r| {
                                 r.trim()
@@ -315,8 +320,7 @@ impl Reader<'_> {
                                     .and_then(|n| n.parse().ok())
                             })
                             .collect::<Option<Vec<usize>>>()
-                    })
-                    .flatten();
+                    });
                 named.is_some_and(|mut n| {
                     n.sort_unstable();
                     n == totals

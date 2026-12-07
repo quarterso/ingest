@@ -30,6 +30,8 @@ def cell(ref, value, strings):
     """str -> shared string; ("sum", "SUM(D6:D9)") -> a formula Xero marks to calculate, saved as 0; number."""
     if isinstance(value, tuple) and value[0] == "sum":
         return f'<c r="{ref}"><f ca="1">{escape(value[1])}</f><v>0</v></c>'
+    if isinstance(value, tuple) and value[0] == "day":  # an Excel day number in a date format, as Xero writes dates
+        return f'<c r="{ref}" s="1"><v>{value[1]}</v></c>'
     if isinstance(value, str):
         if value not in strings:
             strings.append(value)
@@ -53,9 +55,13 @@ def write(name, rows):
         'name="Report" sheetId="1" r:id="rId1"/></sheets></workbook>',
         "xl/_rels/workbook.xml.rels": '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.'
         f'openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{R}/worksheet" Target="worksheets/'
-        f'sheet1.xml"/><Relationship Id="rId2" Type="{R}/sharedStrings" Target="sharedStrings.xml"/></Relationships>',
+        f'sheet1.xml"/><Relationship Id="rId2" Type="{R}/sharedStrings" Target="sharedStrings.xml"/><Relationship Id="rId3" '
+        f'Type="{R}/styles" Target="styles.xml"/></Relationships>',
         "xl/sharedStrings.xml": f'<?xml version="1.0" encoding="UTF-8"?><sst xmlns="{M}" count="{len(strings)}">{sst}</sst>',
         "xl/worksheets/sheet1.xml": sheet,
+        "xl/styles.xml": f'<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="{M}"><numFmts count="1"><numFmt '
+        'numFmtId="165" formatCode="dd mmm yyyy"/></numFmts><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="165" '
+        'applyNumberFormat="1"/></cellXfs></styleSheet>',
     }
     with zipfile.ZipFile(HERE / name, "w", zipfile.ZIP_DEFLATED) as z:
         for part, text in parts.items():
@@ -99,7 +105,7 @@ write(
 
 # Account Transactions: each account's lines for a period, headed "091 - Operating Account". Balance-sheet accounts
 # open with an Opening Balance row and end with a Closing Balance row; income and expense accounts have neither. Dates
-# are Excel day numbers with no date format (46301 is 2026-10-06). Planted for the pairing rule: an exact pair (rent),
+# are Excel day numbers in a date format (46301 is 2026-10-06), as Xero writes them. Planted for the pairing rule: an exact pair (rent),
 # two more exact pairs, a decoy with the same reference and amount but another related account (Birch Studio in
 # Trade Debtors), and two identical payments that could both pair with one receipt (Alder Pottery), so none pairs.
 def at_rows():
@@ -129,7 +135,7 @@ def at_rows():
                 rows.append((r, ["", "", desc, "", 0, 0, 0, ("sum", f"(H{prev} + F{r}) - G{r}"), ""]))
             else:
                 bal = ("sum", f"(H{prev} + F{r}) - G{r}") if prev else ("sum", f"(F{r} - G{r})")
-                rows.append((r, [day, contact, desc, ref, amount, dr, cr, bal, related]))
+                rows.append((r, [("day", day), contact, desc, ref, amount, dr, cr, bal, related]))
             prev, r = r, r + 1
         last = r - 1
         if last == first:
