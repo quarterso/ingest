@@ -13,8 +13,10 @@
 // must be its heading's last name. Every "Total for X" must equal X's own rows, and every "Total for X with
 // sub-accounts" X's rows and all its sub-accounts' rows, as written; a mismatch is refused, naming the row.
 //
-// A row with a blank Amount (QuickBooks writes an inventory quantity adjustment that way) is no money: it is not a
-// line, and it is counted in a note. A row with an empty Split is a line like any other: it is grouped into its
+// A blank Amount is never read as 0. Headings and Total for rows are structure, not lines. Under a heading, a row with
+// a blank Amount is set aside only when its Transaction type is in BLANK_AMOUNT_TYPES (QuickBooks writes an inventory
+// quantity adjustment that way, with no money): it is not a line, and it is counted in a note. Any other row with a
+// blank Amount is refused, naming its line. A row with an empty Split is a line like any other: it is grouped into its
 // transaction by its date, type, number and name, as a ledger without a Split column is, and it is counted in a note.
 
 use std::collections::{BTreeMap, HashMap};
@@ -46,6 +48,10 @@ const TYPE_SIDES: &[(&str, i64)] = &[
     ("expenses", 1),
     ("other expense", 1),
 ];
+
+// The Transaction types QuickBooks writes with a blank Amount, as the real export writes them: an inventory quantity
+// adjustment moves no money. Only these rows may have a blank Amount.
+const BLANK_AMOUNT_TYPES: &[&str] = &["Inventory Adjust"];
 
 // The ledger's own layout: a header that names the Distribution account column.
 pub(super) fn layout(h: &Head) -> bool {
@@ -116,7 +122,7 @@ impl Placed {
     pub(super) fn notes(&self, book: &mut Book) {
         if self.blank_amounts > 0 {
             book.notes.push(format!(
-                "{} row(s) have no Amount (QuickBooks writes inventory quantity lines that way): not read as lines",
+                "{} Inventory Adjust row(s) have no Amount (inventory quantity, no money): not read as lines",
                 self.blank_amounts
             ));
         }
@@ -132,10 +138,11 @@ impl Placed {
 impl Reader<'_> {
     // Each heading resolved to its full path, each line placed under it, and every Total for row checked.
     pub(super) fn place(&self, rows: &Rows, accounts: &AccountTypes) -> Result<Placed, Error> {
-        let (dist_at, amount_at, split_at) = (
+        let (dist_at, amount_at, split_at, kind_at) = (
             self.col(&["distribution account"]),
             self.col(self.d.amount),
             self.col(self.d.split),
+            self.col(self.d.kind),
         );
         let mut open: Vec<String> = Vec::new();
         // Each open account's own rows and its rows with its sub-accounts', as written.
@@ -191,6 +198,17 @@ impl Reader<'_> {
                 ));
             }
             if cell(row, amount_at).is_empty() {
+                let kind = cell(row, kind_at);
+                if !BLANK_AMOUNT_TYPES.contains(&kind) {
+                    return Err(at(
+                        line,
+                        &format!(
+                            "this {} row has a blank Amount; Quarter reads a blank Amount only on an Inventory Adjust \
+                             row, never as 0",
+                            crate::mask(if kind.is_empty() { "untyped" } else { kind })
+                        ),
+                    ));
+                }
                 placed.blank_amounts += 1;
                 continue;
             }

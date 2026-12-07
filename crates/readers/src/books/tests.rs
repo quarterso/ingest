@@ -2234,7 +2234,7 @@ fn a_quickbooks_ledger_reads_each_account_by_its_full_path_and_side() {
     assert_eq!(
         b.notes,
         [
-            "2 row(s) have no Amount (QuickBooks writes inventory quantity lines that way): not read as lines",
+            "2 Inventory Adjust row(s) have no Amount (inventory quantity, no money): not read as lines",
             "1 line(s) have an empty Split: each is grouped into its transaction by date, type, number and name"
         ]
     );
@@ -2291,6 +2291,51 @@ fn a_quickbooks_ledger_checks_every_total_and_distribution_account() {
     );
 }
 
+// A blank Amount is never 0: only an Inventory Adjust row may have one, and it is set aside and counted.
+#[test]
+fn a_blank_amount_is_refused_unless_the_row_is_an_inventory_adjust() {
+    let gl = aging_text(QB_GL_NOW);
+    let from = ",Checking,09/01/2026,Expense,22,Delta Power & Light,,Utilities,-85.40,\"5,244.60\"";
+    assert_eq!(gl.matches(from).count(), 1);
+    let blank = gl.replacen(
+        from,
+        ",Checking,09/01/2026,Expense,22,Delta Power & Light,,Utilities,,\"5,244.60\"",
+        1,
+    );
+    assert_eq!(
+        with_list(&blank).err().unwrap().to_string(),
+        "line 10: this Expense row has a blank Amount; Quarter reads a blank Amount only on an Inventory Adjust row, \
+         never as 0"
+    );
+    // The two blank Inventory Adjust rows (lines 18 and 28) are skipped and counted, and are not lines.
+    let b = with_list(&gl).unwrap();
+    assert_eq!(
+        b.notes[0],
+        "2 Inventory Adjust row(s) have no Amount (inventory quantity, no money): not read as lines"
+    );
+    assert_eq!(
+        b.postings
+            .iter()
+            .filter(|p| p.day == date!(2026 - 10 - 01))
+            .map(|p| p.amount_minor)
+            .collect::<Vec<_>>(),
+        [7_500, -7_500]
+    );
+}
+
+// A heading names an account and holds no money: it is not a line, even with a blank Amount.
+#[test]
+fn a_quickbooks_heading_row_is_not_a_line() {
+    let b = with_list(&aging_text(QB_GL_NOW)).unwrap();
+    let rows = aging_text(QB_GL_NOW)
+        .lines()
+        .filter(|l| l.starts_with(',') && !l.starts_with(",Distribution"))
+        .count();
+    // Each posting comes from a row that begins with an empty first cell, less the two blank Inventory Adjust rows.
+    assert_eq!(b.postings.len(), rows - 2);
+    assert!(b.postings.iter().all(|p| p.amount_minor != 0));
+}
+
 // The vendor's own exports, read only when QUARTER_REAL_EXPORTS names the folder holding them; never in this repository.
 #[test]
 fn the_real_quickbooks_ledger_reads_with_its_account_list_when_given() {
@@ -2339,7 +2384,7 @@ fn the_real_quickbooks_ledger_reads_with_its_account_list_when_given() {
     assert_eq!(
         b.notes,
         [
-            "8 row(s) have no Amount (QuickBooks writes inventory quantity lines that way): not read as lines",
+            "8 Inventory Adjust row(s) have no Amount (inventory quantity, no money): not read as lines",
             "40 line(s) have an empty Split: each is grouped into its transaction by date, type, number and name"
         ]
     );
