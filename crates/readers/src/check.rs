@@ -487,6 +487,38 @@ fn books_said(bytes: &[u8], tried: &[(Kind, Result<usize, String>)], out: &mut V
     let Ok(book) = books::read(bytes, csv::CURRENCY) else {
         return;
     };
+    said(&book, out);
+}
+
+// A books file read in the currency the caller stated (--currency): it reads as books or is refused, in its words.
+pub fn books_in(bytes: &[u8], currency: &str) -> Value {
+    match books::read_in(bytes, currency) {
+        Ok(book) => {
+            let records = book
+                .postings
+                .len()
+                .max(book.accounts.len())
+                .max(book.aging.len());
+            let mut out = json!({"bytes": bytes.len(), "reads_as": [{"kind": "books",
+                "command": format!("quarter-ingest read --as books --currency {currency}"), "records": records}],
+                "refused_by": [], "problems": []});
+            said(&book, &mut out);
+            out
+        }
+        Err(e) => {
+            let why = e.to_string();
+            json!({"bytes": bytes.len(), "reads_as": [], "refused_by": [{"kind": "books", "why": why}],
+                "problems": [{"why": why, "count": 1, "lines": []}], "stopped": "the books file is refused"})
+        }
+    }
+}
+
+// What a books reading says beside its records: notes, entry counts, an out-of-balance finding, and the currency it
+// assumed when the file names none.
+fn said(book: &books::Book, out: &mut Value) {
+    if let Some(note) = &book.currency_note {
+        out["currency"] = note.clone().into();
+    }
     if !book.notes.is_empty() {
         out["notes"] = book.notes.clone().into();
     }
