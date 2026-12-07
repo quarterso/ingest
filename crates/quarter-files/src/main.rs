@@ -106,6 +106,30 @@ pub fn bytes_of(path: &Path) -> std::io::Result<Vec<u8>> {
     }
 }
 
+// `read --accounts`: a QuickBooks general ledger's lines, read with its Account List.
+fn print_ledger(
+    file: &Path,
+    bytes: &[u8],
+    list: &Path,
+    schema_version: bool,
+    mask: bool,
+) -> Result<(), String> {
+    let got = read::read_books_with(bytes, &account_list(list)?).map_err(|e| e.to_string())?;
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
+    if schema_version {
+        println!("{}", read::contract());
+    }
+    for mut r in got.lines {
+        r["file"] = name.clone().into();
+        r["kind"] = Kind::Books.name().into();
+        if mask {
+            read::masked(&mut r);
+        }
+        println!("{r}");
+    }
+    Ok(())
+}
+
 // The Account List given with --accounts, read as QuickBooks account types.
 fn account_list(path: &Path) -> Result<readers::books::AccountTypes, String> {
     let bytes = bytes_of(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -158,21 +182,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 if !matches!(kind(&k), None | Some(Kind::Books)) || csv.given() {
                     return Err("--accounts reads a QuickBooks general ledger, as books".into());
                 }
-                let got = read::read_books_with(&bytes, &account_list(&list)?)
-                    .map_err(|e| e.to_string())?;
-                let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
-                if schema_version {
-                    println!("{}", read::contract());
-                }
-                for mut r in got.lines {
-                    r["file"] = name.clone().into();
-                    r["kind"] = Kind::Books.name().into();
-                    if mask {
-                        read::masked(&mut r);
-                    }
-                    println!("{r}");
-                }
-                return Ok(());
+                return print_ledger(&file, &bytes, &list, schema_version, mask);
             }
             let given = match (csv.given(), kind(&k)) {
                 (false, given) => given,
