@@ -2326,12 +2326,6 @@ fn the_real_quickbooks_ledger_reads_with_its_account_list_when_given() {
         .filter(|a| net.get(&a.name).copied().unwrap_or(0) != a.balance_minor.unwrap_or(0))
         .map(|a| a.name.clone())
         .collect();
-    eprintln!(
-        "real ledger: {} postings, {} accounts, notes {:?}, accounts whose ledger differs from the TB: {differ:?}",
-        b.postings.len(),
-        net.len(),
-        b.notes
-    );
     assert_eq!(differ, Vec::<String>::new());
     assert_eq!((b.postings.len(), net.len()), (298, 46));
     assert_eq!(
