@@ -1758,7 +1758,7 @@ fn a_books_report_is_refused_as_a_bank_statement_whatever_its_dates() {
         "quickbooks-journal.csv",
         "xero-general-ledger.csv",
         "xero-journal.csv",
-        "quickbooks-sample-ar-aging-summary-2026-12-06.csv",
+        "quickbooks-ar-aging-summary.csv",
     ] {
         let path = format!("{}/../../fixtures/books/{name}", env!("CARGO_MANIFEST_DIR"));
         let bytes = std::fs::read(path).unwrap();
