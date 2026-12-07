@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use readers::check::{Kind, NAMES};
-use time::OffsetDateTime;
+use time::{Date, OffsetDateTime};
 
 mod clean;
 mod key;
@@ -165,6 +165,29 @@ fn key_for(kind: Kind, key: &key::KeyArgs) -> Result<[u8; 32], String> {
     }
 }
 
+// `check`: a books file with its Account List or its stated currency, or any file as it reads.
+fn checked(
+    bytes: &[u8],
+    kind: Option<Kind>,
+    accounts: Option<PathBuf>,
+    currency: Option<String>,
+    today: Date,
+) -> Result<serde_json::Value, String> {
+    Ok(match (accounts, currency) {
+        (Some(_), Some(_)) => {
+            return Err(
+                "--accounts reads a QuickBooks ledger as USD; give it without --currency".into(),
+            );
+        }
+        (Some(list), None) => readers::check::books_with_accounts(bytes, &account_list(&list)?),
+        (None, Some(c)) if readers::books::names_a_report(bytes) => {
+            readers::check::books_in(bytes, &c.to_ascii_uppercase())
+        }
+        (None, Some(_)) => return Err("--currency in check reads a books file".into()),
+        (None, None) => read::checked(bytes, kind, today),
+    })
+}
+
 fn run(cli: Cli) -> Result<(), String> {
     let today = OffsetDateTime::now_utc().date();
     let kind = |k: &Option<String>| k.as_deref().and_then(Kind::named);
@@ -176,22 +199,7 @@ fn run(cli: Cli) -> Result<(), String> {
             accounts,
         } => {
             let bytes = bytes_of(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-            let out = match (accounts, currency) {
-                (Some(_), Some(_)) => {
-                    return Err(
-                        "--accounts reads a QuickBooks ledger as USD; give it without --currency"
-                            .into(),
-                    );
-                }
-                (Some(list), None) => {
-                    readers::check::books_with_accounts(&bytes, &account_list(&list)?)
-                }
-                (None, Some(c)) if readers::books::names_a_report(&bytes) => {
-                    readers::check::books_in(&bytes, &c.to_ascii_uppercase())
-                }
-                (None, Some(_)) => return Err("--currency in check reads a books file".into()),
-                (None, None) => read::checked(&bytes, kind(&k), today),
-            };
+            let out = checked(&bytes, kind(&k), accounts, currency, today)?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
