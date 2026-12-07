@@ -1262,10 +1262,9 @@ impl Reader<'_> {
         at.inspect(|&k| open.truncate(k)).is_some()
     }
 
-    fn book(&self, report: Report, rows: &Rows) -> Result<Book, Error> {
-        let all = rows;
-        let (rows, footer_rows) = footer(rows);
-        let mut book = Book {
+    // A book of this report with nothing read yet.
+    fn empty_book(&self, report: Report, footer_rows: usize) -> Book {
+        Book {
             system: self.d.system,
             read_as: self.d.edition,
             report,
@@ -1287,7 +1286,13 @@ impl Reader<'_> {
             openings: Vec::new(),
             opening_as_of: None,
             entries: Vec::new(),
-        };
+        }
+    }
+
+    fn book(&self, report: Report, rows: &Rows) -> Result<Book, Error> {
+        let all = rows;
+        let (rows, footer_rows) = footer(rows);
+        let mut book = self.empty_book(report, footer_rows);
         match report {
             Report::GeneralLedger | Report::Journal | Report::TransactionList => {
                 let d = self.d;
