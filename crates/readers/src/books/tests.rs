@@ -1198,6 +1198,7 @@ fn typed(system: System, account: &str) -> Option<String> {
 fn read_typed(text: &str, date_format: Option<&str>) -> Result<Book, Error> {
     let given = Given {
         currency: "USD",
+        currency_stated: true,
         date_format,
         kind: &typed,
         accounts: None,
@@ -1272,6 +1273,7 @@ fn a_ledger_balanced_in_neither_sense_is_refused_by_transaction_and_its_debit_an
     };
     let given = Given {
         currency: "USD",
+        currency_stated: true,
         date_format: None,
         kind: &wrong,
         accounts: None,
@@ -1305,6 +1307,7 @@ fn a_ledger_both_senses_balance_with_different_lines_is_refused_and_its_columns_
     };
     let given = Given {
         currency: "USD",
+        currency_stated: true,
         date_format: None,
         kind: &kinds,
         accounts: None,

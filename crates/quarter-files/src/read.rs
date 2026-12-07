@@ -53,7 +53,7 @@ pub fn kind_of(bytes: &[u8], given: Option<Kind>, today: Date) -> Result<Kind, S
 
 // What a person says about a bank CSV: the format of its dates and the columns to read, each left out to let the
 // reader find it. Any of them reads the file as a bank CSV.
-#[derive(clap::Args, Default)]
+#[derive(clap::Args, Default, Clone)]
 pub struct CsvArgs {
     /// Read a bank CSV's dates in this format, such as %m/%d/%Y. Without it, a date column that is not
     /// year-month-day may decide its own format when every way of reading it gives the same days, and each
@@ -97,6 +97,13 @@ pub struct CsvArgs {
 }
 
 impl CsvArgs {
+    // Whether any option but --currency is given: --currency alone may be a books file's currency.
+    pub fn given_besides_currency(&self) -> bool {
+        let mut rest = self.clone();
+        rest.currency = None;
+        rest.given()
+    }
+
     pub fn given(&self) -> bool {
         [
             &self.date_format,
@@ -234,60 +241,7 @@ pub fn read_file(
         Kind::Export(export) => {
             seller::read(export, bytes, today, &processor::Zone::named(None)?)?.lines
         }
-        Kind::Books => {
-            let book = books::read(bytes, csv::CURRENCY)?;
-            // A trial balance gives one line per account: debits positive, credits negative, as ledger lines are.
-            let payable = book.report == books::Report::ApAgingSummary;
-            let lines = if let (
-                books::Report::ArAgingSummary | books::Report::ApAgingSummary,
-                Some(day),
-            ) = (book.report, book.as_of)
-            {
-                // A payables aging is its own record type, so a receivables check is never handed one.
-                let (kind, who) = if payable {
-                    ("payable_aging_line", "vendor")
-                } else {
-                    ("aging_line", "customer")
-                };
-                // One line per customer row; the report's total rows were checked against them and are not lines.
-                book.aging
-                    .iter()
-                    .map(|a| {
-                        let buckets: Vec<Value> = a
-                            .buckets
-                            .iter()
-                            .map(|(label, v)| json!({"label": label, "amount_minor": v}))
-                            .collect();
-                        let mut record = json!({"type": kind, "parent": a.parent, "buckets": buckets,
-                            "total_minor": a.total_minor, "as_of": day.to_string(), "currency": book.currency});
-                        record[who] = a.customer.clone().into();
-                        json!({"line": a.line, "record": record})
-                    })
-                    .collect()
-            } else if let (books::Report::TrialBalance, Some(day)) = (book.report, book.as_of) {
-                book.accounts
-                    .iter()
-                    .map(|a| {
-                        let balance = a.balance_minor.unwrap_or(0);
-                        let side = if balance < 0 { "credit" } else { "debit" };
-                        // Every line carries what the whole report says, so a tie-out can report it: debits less
-                        // credits (0 when they agree), and any note on how it was read.
-                        json!({"line": a.line, "record": {"type": "trial_balance_line", "account": a.name,
-                            "balance_minor": balance, "side": side, "as_of": day.to_string(),
-                            "currency": book.currency, "out_of_balance_minor": book.out_of_balance_minor,
-                            "notes": book.notes}})
-                    })
-                    .collect()
-            } else {
-                ledger(&book)
-            };
-            let summary = basis_counts(&book);
-            return Ok(Read {
-                lines,
-                statements: Vec::new(),
-                summary,
-            });
-        }
+        Kind::Books => return Ok(book_lines(&books::read(bytes, csv::CURRENCY)?)),
         Kind::StripeEvents => return Ok(rows_only(readers::events::events(bytes)?)),
         Kind::EventsLog => return Ok(rows_only(readers::events::log(bytes)?)),
         Kind::Vendors => {
@@ -305,6 +259,70 @@ pub fn read_file(
         statements: Vec::new(),
         summary: Value::Null,
     })
+}
+
+// A books file's records: one line per account, aging row or ledger line, as its report gives them.
+fn book_lines(book: &books::Book) -> Read {
+    // A trial balance gives one line per account: debits positive, credits negative, as ledger lines are.
+    let payable = book.report == books::Report::ApAgingSummary;
+    let lines = if let (books::Report::ArAgingSummary | books::Report::ApAgingSummary, Some(day)) =
+        (book.report, book.as_of)
+    {
+        // A payables aging is its own record type, so a receivables check is never handed one.
+        let (kind, who) = if payable {
+            ("payable_aging_line", "vendor")
+        } else {
+            ("aging_line", "customer")
+        };
+        // One line per customer row; the report's total rows were checked against them and are not lines.
+        book.aging
+            .iter()
+            .map(|a| {
+                let buckets: Vec<Value> = a
+                    .buckets
+                    .iter()
+                    .map(|(label, v)| json!({"label": label, "amount_minor": v}))
+                    .collect();
+                let mut record = json!({"type": kind, "parent": a.parent, "buckets": buckets,
+                    "total_minor": a.total_minor, "as_of": day.to_string(), "currency": book.currency});
+                record[who] = a.customer.clone().into();
+                json!({"line": a.line, "record": record})
+            })
+            .collect()
+    } else if let (books::Report::TrialBalance, Some(day)) = (book.report, book.as_of) {
+        book.accounts
+            .iter()
+            .map(|a| {
+                let balance = a.balance_minor.unwrap_or(0);
+                let side = if balance < 0 { "credit" } else { "debit" };
+                // Every line carries what the whole report says, so a tie-out can report it: debits less
+                // credits (0 when they agree), and any note on how it was read.
+                json!({"line": a.line, "record": {"type": "trial_balance_line", "account": a.name,
+                    "balance_minor": balance, "side": side, "as_of": day.to_string(),
+                    "currency": book.currency, "out_of_balance_minor": book.out_of_balance_minor,
+                    "notes": book.notes}})
+            })
+            .collect()
+    } else {
+        ledger(book)
+    };
+    let mut summary = basis_counts(book);
+    if let Some(note) = &book.currency_note {
+        if summary.is_null() {
+            summary = json!({});
+        }
+        summary["currency"] = note.clone().into();
+    }
+    Read {
+        lines,
+        statements: Vec::new(),
+        summary,
+    }
+}
+
+// A books file read in the currency the caller stated (--currency).
+pub fn read_books_in(bytes: &[u8], currency: &str) -> Result<Read, Error> {
+    Ok(book_lines(&books::read_in(bytes, currency)?))
 }
 
 // A QuickBooks general ledger read with its Account List (--accounts): its ledger lines, in each account's side.
@@ -507,6 +525,77 @@ mod tests {
         first
     }
 
+    // The currency rule: a books file that names no currency reads as USD and says so; one that names another
+    // currency is refused unless --currency says it. The CAD ledger carries a Currency column on each line, the form
+    // QuickBooks Online adds to a multicurrency company's ledger (from its report options, not a real export).
+    const CAD_LEDGER: &str = "Ferncliff Pottery\nGeneral Ledger\nNovember 2025\n\n\
+        ,Date,Transaction Type,Num,Name,Memo/Description,Split,Currency,Amount,Balance\n\
+        Harbor Checking,,,,,,,,,\n,11/02/2025,Expense,,Harbor Lane,,Rent,CAD,-450.00,-450.00\n\
+        Total for Harbor Checking,,,,,,,,-$450.00,\nRent,,,,,,,,,\n\
+        ,11/02/2025,Expense,,Harbor Lane,,Harbor Checking,CAD,450.00,450.00\nTotal for Rent,,,,,,,,$450.00,\n";
+
+    #[test]
+    fn a_books_file_names_its_currency_or_says_it_was_read_as_usd() {
+        let today = time::macros::date!(2026 - 12 - 02);
+        let usd = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/books/quickbooks-trial-balance.csv"),
+        )
+        .unwrap();
+        let out = checked(&usd, None, today);
+        assert_eq!(
+            out["currency"],
+            "amounts read as USD (the file names no currency)"
+        );
+        let read = read_file(Kind::Books, &usd, today, &[0; 32], &CsvArgs::default()).unwrap();
+        assert_eq!(
+            read.summary["currency"],
+            "amounts read as USD (the file names no currency)"
+        );
+        // Stated with --currency, nothing is said.
+        let stated = readers::check::books_in(&usd, "USD");
+        assert!(stated.get("currency").is_none());
+
+        let cad = CAD_LEDGER.as_bytes().to_vec();
+        let refused = readers::books::read(&cad, csv::CURRENCY)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            refused.contains("the file names its currency as CAD, and Quarter reads books as USD unless told; read it with --currency CAD"),
+            "{refused}"
+        );
+        let out = checked(&cad, Some(Kind::Books), today);
+        assert!(
+            out["problems"][0]["why"]
+                .as_str()
+                .unwrap()
+                .contains("--currency CAD")
+        );
+        let got = read_books_in(&cad, "CAD").unwrap();
+        assert_eq!(got.lines.len(), 2);
+        assert!(got.lines.iter().all(|v| v["record"]["currency"] == "CAD"));
+        assert!(got.summary.get("currency").is_none());
+        let wrong = readers::books::read_in(&cad, "EUR")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            wrong.contains("the file names its currency as CAD, but --currency says EUR"),
+            "{wrong}"
+        );
+        // Two currencies in one file are refused: each is its own books.
+        let mixed = CAD_LEDGER.replacen(",CAD,450.00", ",USD,450.00", 1);
+        let why = readers::books::read_in(mixed.as_bytes(), "CAD")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            why.contains("names more than one currency (CAD, USD)"),
+            "{why}"
+        );
+    }
+
     #[test]
     fn check_says_a_trial_balance_is_out_of_balance_or_has_no_total_row() {
         let today = time::macros::date!(2026 - 12 - 02);
@@ -621,7 +710,11 @@ mod tests {
         let bytes = crate::bytes_of(&path).unwrap();
         let today = time::macros::date!(2026 - 12 - 02);
         let read = read_file(Kind::Books, &bytes, today, &[0; 32], &CsvArgs::default()).unwrap();
-        assert_eq!(read.summary, json!({"entries": {"paired": 8, "single": 4}}));
+        assert_eq!(
+            read.summary,
+            json!({"entries": {"paired": 8, "single": 4},
+                "currency": "amounts read as USD (the file names no currency)"})
+        );
         let out = checked(&bytes, None, today);
         assert_eq!(out["reads_as"][0]["records"], 15);
         assert_eq!(out["entries"], json!({"paired": 8, "single": 4}));
