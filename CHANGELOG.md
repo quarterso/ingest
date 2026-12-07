@@ -7,6 +7,7 @@ All notable changes to Quarter Ingest are recorded here. The format follows [Kee
 ### Added
 
 - **A Xero US trial balance reads as records.** Xero's US trial balance names its day "As of December 31, 2026" and heads its amounts `Debit - Year to date` and `Credit - Year to date`, beside a comparison column for a past day. It now gives one `trial_balance_line` per account from the year-to-date columns; the comparison column is never read. Before, it was not recognised as a trial balance.
+- **A payables aging summary reads as records.** A QuickBooks Online A/P Aging Summary (CSV) or a Xero Accounts Payable Aging Summary (.xlsx) gives one `payable_aging_line` per vendor row: `vendor`, `parent`, `buckets` (each age column as its header names it), `total_minor`, `as_of` and `currency`, with its row as `line`. It is its own record type, never `aging_line`, so a receivables check is never handed a payables file. A vendor's debit balance (a credit owed to us) stays negative on its own row and never offsets another. Every total row is checked as for receivables, including Xero's Aged Payables section, whose Total Aged Payables row must add its vendor rows and whose report Total names that row (`=B16`). `check` counts the lines. Before, both files were refused.
 
 ### Changed
 

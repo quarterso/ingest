@@ -21,6 +21,7 @@ Sample counts were measured on 2026-12-01 against an earlier build of these read
 | books | QuickBooks Online general ledger, account list, journal, trial balance | Ours, described by third parties | Ours read; no real file tested |
 | books | Xero general ledger, journal, trial balance, chart of accounts | **Real** (Xero demo company), ours | Ours read; the real general ledger detail and chart of accounts exports are refused today |
 | books | QuickBooks Online A/R aging summary (CSV), Xero accounts receivable aging summary (.xlsx) | **Real** (QuickBooks sample company, Xero US demo company) | Both read; every total row checked against its customer rows |
+| books | QuickBooks Online A/P aging summary (CSV), Xero accounts payable aging summary (.xlsx) | **Real** (QuickBooks sample company, Xero US demo company), read locally; invented fixtures in the same layouts | Both read as `payable_aging_line`; every total row checked |
 | vendors | Vendor lists | Ours | Ours read |
 
 Not read at all: MT940, QIF, camt.052 and camt.054, IIF, NetSuite, Square.

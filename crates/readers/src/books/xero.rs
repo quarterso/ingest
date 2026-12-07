@@ -42,6 +42,9 @@ fn detect(h: &Head) -> Option<Report> {
     if super::aging::xero(h) {
         return Some(Report::ArAgingSummary);
     }
+    if super::aging::xero_payable(h) {
+        return Some(Report::ApAgingSummary);
+    }
     let has = |names: &[&str]| h.has(names);
     if has(&["*code", "code"]) && has(DIALECT.list_name) && has(DIALECT.list_type) {
         return Some(Report::AccountList);

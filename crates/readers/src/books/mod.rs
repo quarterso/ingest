@@ -73,6 +73,7 @@ pub enum Report {
     TrialBalance,
     AccountList,
     ArAgingSummary,
+    ApAgingSummary,
 }
 
 impl Report {
@@ -84,6 +85,7 @@ impl Report {
             Report::TrialBalance => "trial_balance",
             Report::AccountList => "account_list",
             Report::ArAgingSummary => "ar_aging_summary",
+            Report::ApAgingSummary => "ap_aging_summary",
         }
     }
 }
@@ -1201,9 +1203,14 @@ impl Reader<'_> {
                 }
             }
             Report::AccountList => (book.accounts, book.footer_rows) = self.list(rows, footer_rows),
-            Report::ArAgingSummary => {
+            Report::ArAgingSummary | Report::ApAgingSummary => {
                 book.as_of = Some(aging_day(self.head.title)?);
-                (book.aging, book.footer_rows) = self.aging(all)?;
+                let noun = if report == Report::ApAgingSummary {
+                    "vendor"
+                } else {
+                    "customer"
+                };
+                (book.aging, book.footer_rows) = self.aging(all, noun)?;
                 return Ok(book);
             }
         }
