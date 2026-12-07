@@ -366,17 +366,7 @@ impl Reader<'_> {
                 closed = Some(line);
                 continue;
             }
-            // Total for X closes a parent; Total X closes a section, when X is the group open above it.
-            let closing = lower
-                .strip_prefix(PARENT_TOTAL)
-                .map(|n| (n, false))
-                .or_else(|| {
-                    lower
-                        .strip_prefix(SECTION_TOTAL)
-                        .filter(|n| open.last().is_some_and(|o| o.name.eq_ignore_ascii_case(n)))
-                        .map(|n| (n, true))
-                });
-            if let Some((group, section)) = closing {
+            if let Some((group, section)) = closing(&lower, open.last()) {
                 let Some(o) = open.pop().filter(|o| o.name.eq_ignore_ascii_case(group)) else {
                     return Err(at(
                         line,
@@ -426,21 +416,36 @@ impl Reader<'_> {
         if out.is_empty() {
             return Err(refuse(format!("the report lists no {noun} with an amount")));
         }
-        // A row's parent is the parents it sits under, outermost first; a section is not a parent.
-        let lines = out
-            .into_iter()
-            .map(|(mut a, chain)| {
-                let parents: Vec<String> = chain
-                    .iter()
-                    .filter(|&&id| !groups[id].1)
-                    .map(|&id| named(&groups[id].0).unwrap_or_default())
-                    .collect();
-                a.parent = (!parents.is_empty()).then(|| parents.join(":"));
-                a
-            })
-            .collect();
-        Ok((lines, not_money))
+        Ok((with_parents(out, &groups), not_money))
     }
+}
+
+// A row's parent is the parents it sits under, outermost first; a section of the report is not a parent.
+fn with_parents(out: Vec<(AgingLine, Vec<usize>)>, groups: &[(String, bool)]) -> Vec<AgingLine> {
+    out.into_iter()
+        .map(|(mut a, chain)| {
+            let parents: Vec<String> = chain
+                .iter()
+                .filter(|&&id| !groups[id].1)
+                .map(|&id| named(&groups[id].0).unwrap_or_default())
+                .collect();
+            a.parent = (!parents.is_empty()).then(|| parents.join(":"));
+            a
+        })
+        .collect()
+}
+
+// Total for X closes a parent; Total X closes a section, when X is the group open above it.
+fn closing<'a>(lower: &'a str, open: Option<&Scope>) -> Option<(&'a str, bool)> {
+    lower
+        .strip_prefix(PARENT_TOTAL)
+        .map(|n| (n, false))
+        .or_else(|| {
+            lower
+                .strip_prefix(SECTION_TOTAL)
+                .filter(|n| open.is_some_and(|o| o.name.eq_ignore_ascii_case(n)))
+                .map(|n| (n, true))
+        })
 }
 
 // A report with no total row may be cut short, so it is refused, naming a parent left open.
