@@ -487,10 +487,10 @@ mod tests {
             got[2],
             json!({"line": 9, "record": {"type": "aging_line", "customer": "12 Harbor Street",
                 "parent": "Cedar Sports",
-                "buckets": [{"label": "CURRENT", "amount_minor": 143_250}, {"label": "1 - 30", "amount_minor": 0},
+                "buckets": [{"label": "CURRENT", "amount_minor": 125_000}, {"label": "1 - 30", "amount_minor": 0},
                     {"label": "31 - 60", "amount_minor": 0}, {"label": "61 - 90", "amount_minor": 0},
                     {"label": "91 AND OVER", "amount_minor": 0}],
-                "total_minor": 143_250, "as_of": "2026-12-06", "currency": "USD"}})
+                "total_minor": 125_000, "as_of": "2026-12-06", "currency": "USD"}})
         );
         assert_eq!(got[0]["record"]["parent"], Value::Null);
         // A workbook's record cites the Excel row.
@@ -501,15 +501,15 @@ mod tests {
             json!({"line": 12, "record": {"type": "aging_line", "customer": "Willow College",
                 "parent": null,
                 "buckets": [{"label": "1 - 30 Days", "amount_minor": 0},
-                    {"label": "31 - 60 Days", "amount_minor": 1_856_250},
+                    {"label": "31 - 60 Days", "amount_minor": 512_000},
                     {"label": "61 - 90 Days", "amount_minor": 0}, {"label": "Older", "amount_minor": 0}],
-                "total_minor": 1_856_250, "as_of": "2026-12-31", "currency": "USD"}})
+                "total_minor": 512_000, "as_of": "2026-12-31", "currency": "USD"}})
         );
         let total: i64 = xero
             .iter()
             .map(|v| v["record"]["total_minor"].as_i64().unwrap())
             .sum();
-        assert_eq!(total, 2_751_789);
+        assert_eq!(total, 788_980);
     }
 
     #[test]
