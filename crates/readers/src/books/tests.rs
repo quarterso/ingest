@@ -2333,4 +2333,20 @@ fn the_real_quickbooks_ledger_reads_with_its_account_list_when_given() {
         b.notes
     );
     assert_eq!(differ, Vec::<String>::new());
+    assert_eq!((b.postings.len(), net.len()), (298, 46));
+    assert_eq!(
+        (
+            net["Checking"],
+            net["Accounts Receivable (A/R)"],
+            net["Accounts Payable (A/P)"]
+        ),
+        (120_100, 528_152, -160_267)
+    );
+    assert_eq!(
+        b.notes,
+        [
+            "8 row(s) have no Amount (QuickBooks writes inventory quantity lines that way): not read as lines",
+            "40 line(s) have an empty Split: each is grouped into its transaction by date, type, number and name"
+        ]
+    );
 }

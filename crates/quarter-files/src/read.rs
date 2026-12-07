@@ -571,6 +571,31 @@ mod tests {
     }
 
     #[test]
+    fn a_quickbooks_ledger_reads_and_checks_with_its_account_list() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/books");
+        let gl = crate::bytes_of(&dir.join("quickbooks-general-ledger-distribution.csv")).unwrap();
+        let list = crate::bytes_of(&dir.join("quickbooks-account-list-types.csv")).unwrap();
+        let types = readers::books::AccountTypes::read(&list, csv::CURRENCY).unwrap();
+        let got = read_books_with(&gl, &types).unwrap();
+        let bill = got
+            .lines
+            .iter()
+            .find(|v| v["record"]["account"] == "Supplies:Plants and Soil")
+            .unwrap();
+        assert_eq!(bill["line"], 40);
+        assert_eq!(bill["record"]["amount_minor"], 12_000);
+        assert_eq!(bill["record"]["type"], "ledger_line");
+        let out = readers::check::books_with_accounts(&gl, &types);
+        assert_eq!(out["reads_as"][0]["kind"], "books");
+        assert_eq!(out["problems"], json!([]));
+        assert_eq!(out["notes"].as_array().map(Vec::len), Some(2));
+        // Without the list, check says which export the ledger needs.
+        let plain = checked(&gl, Some(Kind::Books), time::macros::date!(2026 - 12 - 02));
+        let why = plain["problems"][0]["why"].as_str().unwrap();
+        assert!(why.contains("give it with --accounts FILE"), "{why}");
+    }
+
+    #[test]
     fn account_transactions_give_ledger_lines_with_their_basis_and_opening_balances() {
         let got = books("xero-account-transactions.xlsx");
         assert_eq!(got.len(), 15);
