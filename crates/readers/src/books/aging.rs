@@ -153,7 +153,7 @@ fn referenced(formula: &str, column: usize) -> Option<usize> {
 }
 
 // The rows a formula =SUM(B7:B12) adds, when it adds one range of its own column.
-fn summed(formula: &str, column: usize) -> Option<(usize, usize)> {
+pub(super) fn summed(formula: &str, column: usize) -> Option<(usize, usize)> {
     let f = formula.trim().to_ascii_uppercase();
     let (from, to) = f.strip_prefix("SUM(")?.strip_suffix(')')?.split_once(':')?;
     let own = letters(column);

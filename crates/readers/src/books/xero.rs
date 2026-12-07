@@ -14,8 +14,9 @@ pub(super) const DIALECT: Dialect = Dialect {
     account: &["account"],
     split: &[],
     amount: &[],
-    debit: &["debit"],
-    credit: &["credit"],
+    // The year-to-date pair is the US trial balance's; its comparison column (a past day) is never read.
+    debit: &["debit", "debit - year to date"],
+    credit: &["credit", "credit - year to date"],
     journal: &["journal number"],
     list_name: &["*name", "name"],
     list_type: &["*type", "type"],
@@ -33,6 +34,9 @@ pub(super) const DIALECT: Dialect = Dialect {
     ]],
     detect,
 };
+
+// How a US Xero report's title names its day, as As of December 31, 2026.
+pub(super) const US_AS_OF: (&str, &str) = ("as of ", "%B %d, %Y");
 
 fn detect(h: &Head) -> Option<Report> {
     if super::aging::xero(h) {
@@ -52,7 +56,7 @@ fn detect(h: &Head) -> Option<Report> {
     if !has(DIALECT.date) {
         return (has(DIALECT.account)
             && h.title.contains("trial balance")
-            && h.title.contains(DIALECT.as_of.0))
+            && (h.title.contains(DIALECT.as_of.0) || h.title.contains(US_AS_OF.0)))
         .then_some(Report::TrialBalance);
     }
     if !has(DIALECT.kind) {

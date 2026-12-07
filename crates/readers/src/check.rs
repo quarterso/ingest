@@ -441,6 +441,7 @@ pub fn file(bytes: &[u8], given: Option<Kind>, today: Date) -> Value {
     let mut out =
         json!({"bytes": bytes.len(), "reads_as": reads, "refused_by": refused, "problems": []});
     if any {
+        books_said(bytes, &tried, &mut out);
         return out;
     }
     // Before blaming the closest reader, name the format outright when the file plainly is one we
@@ -474,6 +475,23 @@ pub fn file(bytes: &[u8], given: Option<Kind>, today: Date) -> Value {
     out["reads_without_them"] = d.reads.into();
     out["stopped"] = d.stopped.into();
     out
+}
+
+// What books read as says without refusing: a trial balance's note (no total row) and its finding about the books
+// (debits and credits differ), as notes and as a problem.
+fn books_said(bytes: &[u8], tried: &[(Kind, Result<usize, String>)], out: &mut Value) {
+    if !tried.iter().any(|(k, r)| *k == Kind::Books && r.is_ok()) {
+        return;
+    }
+    let Ok(book) = books::read(bytes, csv::CURRENCY) else {
+        return;
+    };
+    if !book.notes.is_empty() {
+        out["notes"] = book.notes.clone().into();
+    }
+    if let Some(why) = books::out_of_balance(book.out_of_balance_minor, &book.currency) {
+        out["problems"] = json!([{"why": why, "count": 1, "lines": []}]);
+    }
 }
 
 #[cfg(test)]

@@ -32,6 +32,19 @@ const SUMMARY_ROWS: &[&str] = &[
     "beginning balance",
 ];
 
+// Said of a trial balance whose report has no total row: its rows are added up instead, and nothing is refused.
+pub const NO_TOTAL_ROW: &str = "no total row; totals checked by sum";
+
+// What a trial balance's debits less credits say about the books, in words: None when they agree.
+pub fn out_of_balance(minor: i64, currency: &str) -> Option<String> {
+    let shown = major(u128::from(minor.unsigned_abs()), places(currency));
+    match minor.signum() {
+        0 => None,
+        1 => Some(format!("debits exceed credits by {shown} {currency}")),
+        _ => Some(format!("credits exceed debits by {shown} {currency}")),
+    }
+}
+
 // A total, opening or closing row.
 fn summary(text: &str) -> bool {
     SUMMARY_ROWS.contains(&text.to_lowercase().as_str())
@@ -194,6 +207,11 @@ pub struct Book {
     pub named: BTreeMap<String, usize>,
     // The report's own closing rows, its total, basis and run time, never read as entries or accounts.
     pub footer_rows: usize,
+    // What the reading says about the file without refusing it, as "no total row; totals checked by sum".
+    pub notes: Vec<String>,
+    // A trial balance's debits less its credits: not 0 when the books themselves are out of balance. A finding about
+    // the books, read and carried, never a refusal.
+    pub out_of_balance_minor: i64,
     entries: Vec<Entry>,
 }
 
@@ -1116,6 +1134,8 @@ impl Reader<'_> {
             one_side: false,
             named: BTreeMap::new(),
             footer_rows,
+            notes: Vec::new(),
+            out_of_balance_minor: 0,
             entries: Vec::new(),
         };
         match report {
@@ -1169,19 +1189,7 @@ impl Reader<'_> {
                 let postings = (!book.one_side).then_some(&mut book.postings);
                 book.entries = self.entries(txns, &mut book.skipped, postings);
             }
-            Report::TrialBalance => {
-                book.as_of = Some(self.as_of()?);
-                (book.accounts, book.footer_rows) = self.balances(rows, footer_rows)?;
-                let net = book
-                    .accounts
-                    .iter()
-                    .try_fold(0_i64, |n, a| n.checked_add(a.balance_minor.unwrap_or(0)));
-                if net != Some(0) {
-                    return Err(refuse(
-                        "the trial balance does not balance: its debits and credits differ",
-                    ));
-                }
-            }
+            Report::TrialBalance => self.trial_balance(&mut book, rows, all, footer_rows)?,
             Report::AccountList => (book.accounts, book.footer_rows) = self.list(rows, footer_rows),
             Report::ArAgingSummary | Report::ApAgingSummary => {
                 book.as_of = Some(aging_day(self.head.title)?);
@@ -1561,13 +1569,120 @@ impl Reader<'_> {
     }
 
     fn as_of(&self) -> Result<Date, Error> {
-        let (title, (p, format)) = (self.head.title, self.d.as_of);
-        title
-            .find(p)
-            .and_then(|i| date(title[i + p.len()..].lines().next()?.trim(), format))
+        let title = self.head.title;
+        // Each wording with its own date form: Xero UK writes As at 31 December 2026, Xero US As of December 31, 2026.
+        let forms: &[(&str, &str)] = if self.d.system == System::Xero {
+            &[self.d.as_of, xero::US_AS_OF]
+        } else {
+            &[self.d.as_of]
+        };
+        forms
+            .iter()
+            .find_map(|(p, format)| {
+                let i = title.find(p)?;
+                date(title[i + p.len()..].lines().next()?.trim(), format)
+            })
             .ok_or_else(|| {
                 refuse("a trial balance names the day it stands at in its title, such as As of October 31, 2026")
             })
+    }
+
+    // The report's own total row, when it has one: its debit and its credit are each the account rows' sum, or a SUM
+    // formula over exactly those rows. A trial balance with no total row is read as before.
+    // A trial balance's accounts as of its day. Debits that differ from credits are the books' own finding: read,
+    // carried and said, never refused.
+    fn trial_balance(
+        &self,
+        book: &mut Book,
+        rows: &Rows,
+        all: &Rows,
+        footer_rows: usize,
+    ) -> Result<(), Error> {
+        book.as_of = Some(self.as_of()?);
+        (book.accounts, book.footer_rows) = self.balances(rows, footer_rows)?;
+        book.out_of_balance_minor = book
+            .accounts
+            .iter()
+            .try_fold(0_i64, |n, a| n.checked_add(a.balance_minor.unwrap_or(0)))
+            .ok_or_else(|| refuse("the trial balance's amounts are too large to add up"))?;
+        if !self.tb_total(all, &book.accounts)? {
+            book.notes.push(NO_TOTAL_ROW.to_owned());
+        }
+        Ok(())
+    }
+
+    // Whether the trial balance has a total row; a total row that disagrees with its account rows is refused.
+    fn tb_total(&self, all: &Rows, accounts: &[Account]) -> Result<bool, Error> {
+        let lines: HashSet<usize> = accounts.iter().map(|a| a.line).collect();
+        let (Some(first), Some(last)) = (lines.iter().min(), lines.iter().max()) else {
+            return Ok(false);
+        };
+        // The first total row after the accounts that carries an amount: a footer below it is never read.
+        let cols: Vec<usize> = [self.d.debit, self.d.credit]
+            .iter()
+            .filter_map(|names| self.col(names))
+            .collect();
+        let total = |row: &[String]| {
+            row.iter()
+                .take(2)
+                .any(|c| c.trim().eq_ignore_ascii_case("total"))
+                && cols.iter().any(|&c| !cell(row, Some(c)).is_empty())
+        };
+        let Some((line, row)) = all.iter().find(|(n, r)| n > last && total(r)) else {
+            return Ok(false);
+        };
+        let places = places(&self.currency);
+        let read = |text: &str, at_line: usize| -> Result<i64, Error> {
+            if text.is_empty() {
+                return Ok(0);
+            }
+            amount(text, Some(','), '.', places).ok_or_else(|| {
+                at(
+                    at_line,
+                    "a debit or credit is not an amount Quarter can read",
+                )
+            })
+        };
+        for (names, side) in [(self.d.debit, "debit"), (self.d.credit, "credit")] {
+            let Some(col) = self.col(names) else {
+                continue;
+            };
+            let mut want = 0_i64;
+            for (n, r) in all.iter().filter(|(n, _)| lines.contains(n)) {
+                want = want
+                    .checked_add(read(cell(r, Some(col)), *n)?)
+                    .ok_or_else(|| at(*n, "the amounts are too large to add up"))?;
+            }
+            let text = cell(row, Some(col));
+            if let Some(formula) = text.strip_prefix('=') {
+                if aging::summed(formula, col) != Some((*first, *last)) {
+                    return Err(at(
+                        *line,
+                        &format!(
+                            "the total row's {side} is the formula {text}, which does not add exactly the account \
+                             rows (lines {first} to {last}); open the file in Excel and save it again"
+                        ),
+                    ));
+                }
+                continue;
+            }
+            let stated = read(text, *line)?;
+            if stated != want {
+                let shown = |m: i64| {
+                    let t = major(u128::from(m.unsigned_abs()), places);
+                    if m < 0 { format!("-{t}") } else { t }
+                };
+                return Err(at(
+                    *line,
+                    &format!(
+                        "the total row says the {side}s are {}, but the account rows add up to {}",
+                        shown(stated),
+                        shown(want)
+                    ),
+                ));
+            }
+        }
+        Ok(true)
     }
 
     fn balances(

@@ -349,11 +349,43 @@ fn exports_that_do_not_balance_are_refused() {
         ),
         "line 5: the Invoice of 2025-11-01 number 1001 for Brightfen does not balance: debits of 12,000.00",
     );
-    refused(
-        "Thimblequartz Inc.\nTrial Balance\n\"As of October 31, 2026\"\n\n,Debit,Credit\n\
-         Mercury Checking,\"195,960.58\",\nSubscription Revenue,,1.00\nTOTAL,\"195,960.58\",1.00\n",
-        "the trial balance does not balance",
+}
+
+// Debits that differ from credits are a finding about the books, not a broken file: the trial balance reads, and
+// says by how much, as long as its total row agrees with its own rows.
+#[test]
+fn an_unbalanced_trial_balance_reads_and_says_by_how_much() {
+    let b = read(
+        b"Thimblequartz Inc.\nTrial Balance\n\"As of October 31, 2026\"\n\n,Debit,Credit\n\
+          Mercury Checking,\"195,960.58\",\nSubscription Revenue,,1.00\nTOTAL,\"195,960.58\",1.00\n",
+        "USD",
+    )
+    .unwrap();
+    assert_eq!(b.accounts.len(), 2);
+    assert_eq!(b.out_of_balance_minor, 19_595_958);
+    assert_eq!(b.notes, Vec::<String>::new());
+    assert_eq!(
+        super::out_of_balance(b.out_of_balance_minor, &b.currency).as_deref(),
+        Some("debits exceed credits by 195,959.58 USD")
     );
+    assert_eq!(
+        super::out_of_balance(-150, "USD").as_deref(),
+        Some("credits exceed debits by 1.50 USD")
+    );
+    assert_eq!(super::out_of_balance(0, "USD"), None);
+}
+
+// A trial balance with no total row still reads: its rows are added up, and the reading says so.
+#[test]
+fn a_trial_balance_with_no_total_row_reads_with_a_note() {
+    let text = aging_text(XERO_US_TB);
+    let total = text.lines().find(|l| l.starts_with("Total,")).unwrap();
+    let b = aging(&text.replace(&format!("{total}\n"), ""));
+    assert_eq!(b.accounts.len(), 12);
+    assert_eq!(b.notes, [super::NO_TOTAL_ROW]);
+    assert_eq!(b.out_of_balance_minor, 0);
+    // And with its total row, no note.
+    assert_eq!(aging(&text).notes, Vec::<String>::new());
 }
 
 #[test]
@@ -1836,4 +1868,97 @@ fn the_real_demo_company_agings_read_when_given() {
         xero.aging.iter().map(|a| a.total_minor).sum::<i64>(),
         917_263
     );
+}
+
+// A Xero US trial balance: year-to-date debit and credit columns, the day As of in its title, a comparison column for a
+// past day that is never read, and a Total row of SUM formulas Xero saves as 0. Every name and amount is invented.
+const XERO_US_TB: &str = "xero-us-trial-balance.xlsx";
+
+#[test]
+fn a_xero_us_trial_balance_reads_its_year_to_date_columns_only() {
+    let b = aging(&aging_text(XERO_US_TB));
+    assert_eq!((b.system, b.report), (System::Xero, Report::TrialBalance));
+    assert_eq!(b.as_of, Some(date!(2026 - 12 - 31)));
+    assert_eq!(b.accounts.len(), 12);
+    let balance = |name: &str| {
+        b.accounts
+            .iter()
+            .find(|a| a.name == name)
+            .and_then(|a| a.balance_minor)
+            .unwrap()
+    };
+    // A bank account at a credit balance stays a credit; Wages is its year-to-date debit, not the comparison column.
+    assert_eq!(balance("Operating Account"), -12_040);
+    assert_eq!(balance("Wages"), 638_000);
+    assert_eq!(b.accounts[0].line, 6);
+    let debits: i64 = b
+        .accounts
+        .iter()
+        .filter_map(|a| a.balance_minor)
+        .filter(|m| *m > 0)
+        .sum();
+    assert_eq!(debits, 2_365_595);
+    // The comparison column is never read: changing it changes nothing.
+    let other = aging(&planted(XERO_US_TB, "-1172.05", "99999"));
+    assert_eq!(
+        other
+            .accounts
+            .iter()
+            .map(|a| a.balance_minor)
+            .collect::<Vec<_>>(),
+        b.accounts
+            .iter()
+            .map(|a| a.balance_minor)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_trial_balance_total_row_must_equal_its_account_rows() {
+    refused(
+        &planted(XERO_US_TB, "=SUM(D6:D17)", "=SUM(D7:D17)"),
+        "line 18: the total row's debit is the formula =SUM(D7:D17), which does not add exactly the account rows \
+         (lines 6 to 17)",
+    );
+    refused(
+        &planted(XERO_US_TB, "=SUM(E6:E17)", "23655.94"),
+        "line 18: the total row says the credits are 23,655.94, but the account rows add up to 23,655.95",
+    );
+    let stated = aging(&planted(XERO_US_TB, "=SUM(E6:E17)", "23655.95"));
+    assert_eq!(stated.accounts.len(), 12);
+    // A QuickBooks TOTAL row is checked the same way.
+    let tb = String::from_utf8(sample("quickbooks-trial-balance.csv")).unwrap();
+    assert_eq!(
+        tb.matches("TOTAL,\"$283,300.00\",\"$283,300.00\"").count(),
+        1
+    );
+    refused(
+        &tb.replace(
+            "TOTAL,\"$283,300.00\",\"$283,300.00\"",
+            "TOTAL,\"$283,300.01\",\"$283,300.00\"",
+        ),
+        "the total row says the debits are 283,300.01, but the account rows add up to 283,300.00",
+    );
+}
+
+// The vendor's own export, read only when QUARTER_REAL_EXPORTS names the folder holding it; never in this repository.
+#[test]
+fn the_real_xero_us_trial_balance_reads_when_given() {
+    let Ok(dir) = std::env::var("QUARTER_REAL_EXPORTS") else {
+        eprintln!("skipped: set QUARTER_REAL_EXPORTS to the folder of real demo-company exports");
+        return;
+    };
+    let bytes = std::fs::read(format!("{dir}/xero-demo-us-trial-balance-2026-12-31.xlsx")).unwrap();
+    let text = String::from_utf8(crate::xlsx::to_csv(&bytes).unwrap().unwrap()).unwrap();
+    let b = aging(&text);
+    assert_eq!((b.system, b.report), (System::Xero, Report::TrialBalance));
+    assert_eq!(b.as_of, Some(date!(2026 - 12 - 31)));
+    assert_eq!(b.accounts.len(), 28);
+    let debits: i64 = b
+        .accounts
+        .iter()
+        .filter_map(|a| a.balance_minor)
+        .filter(|m| *m > 0)
+        .sum();
+    assert_eq!(debits, 5_553_210);
 }
