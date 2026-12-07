@@ -207,6 +207,7 @@ impl Kind {
             }
             Kind::BankCsv => csv::read(bytes, &COLUMNS).map(|s| s.lines.len()),
             Kind::Books => books::read(bytes, csv::CURRENCY).map(|b| match b.report {
+                books::Report::AccountTransactions => b.postings.len() + b.openings.len(),
                 books::Report::TrialBalance => b.accounts.len(),
                 books::Report::ArAgingSummary | books::Report::ApAgingSummary => b.aging.len(),
                 _ => b.postings.len(),
@@ -488,6 +489,10 @@ fn books_said(bytes: &[u8], tried: &[(Kind, Result<usize, String>)], out: &mut V
     };
     if !book.notes.is_empty() {
         out["notes"] = book.notes.clone().into();
+    }
+    if book.postings.iter().any(|p| p.basis.is_some()) {
+        let count = |b: &str| book.postings.iter().filter(|p| p.basis == Some(b)).count();
+        out["entries"] = json!({"paired": count("paired"), "single": count("single")});
     }
     if let Some(why) = books::out_of_balance(book.out_of_balance_minor, &book.currency) {
         out["problems"] = json!([{"why": why, "count": 1, "lines": []}]);

@@ -130,7 +130,7 @@ impl Scope {
 }
 
 // The column letters Excel gives the 0-based column `i`.
-fn letters(mut i: usize) -> String {
+pub(super) fn letters(mut i: usize) -> String {
     let mut out = Vec::new();
     loop {
         out.push(b'A' + u8::try_from(i % 26).unwrap_or(0));
@@ -144,7 +144,7 @@ fn letters(mut i: usize) -> String {
 }
 
 // The row a formula =B22 names, when it names one cell of its own column.
-fn referenced(formula: &str, column: usize) -> Option<usize> {
+pub(super) fn referenced(formula: &str, column: usize) -> Option<usize> {
     let f = formula.trim().to_ascii_uppercase();
     let n = f.strip_prefix(letters(column).as_str())?;
     n.bytes()
