@@ -349,11 +349,43 @@ fn exports_that_do_not_balance_are_refused() {
         ),
         "line 5: the Invoice of 2025-11-01 number 1001 for Brightfen does not balance: debits of 12,000.00",
     );
-    refused(
-        "Thimblequartz Inc.\nTrial Balance\n\"As of October 31, 2026\"\n\n,Debit,Credit\n\
-         Mercury Checking,\"195,960.58\",\nSubscription Revenue,,1.00\nTOTAL,\"195,960.58\",1.00\n",
-        "the trial balance does not balance",
+}
+
+// Debits that differ from credits are a finding about the books, not a broken file: the trial balance reads, and
+// says by how much, as long as its total row agrees with its own rows.
+#[test]
+fn an_unbalanced_trial_balance_reads_and_says_by_how_much() {
+    let b = read(
+        b"Thimblequartz Inc.\nTrial Balance\n\"As of October 31, 2026\"\n\n,Debit,Credit\n\
+          Mercury Checking,\"195,960.58\",\nSubscription Revenue,,1.00\nTOTAL,\"195,960.58\",1.00\n",
+        "USD",
+    )
+    .unwrap();
+    assert_eq!(b.accounts.len(), 2);
+    assert_eq!(b.out_of_balance_minor, 19_595_958);
+    assert!(b.notes.is_empty());
+    assert_eq!(
+        super::out_of_balance(b.out_of_balance_minor, &b.currency).as_deref(),
+        Some("debits exceed credits by 195,959.58 USD")
     );
+    assert_eq!(
+        super::out_of_balance(-150, "USD").as_deref(),
+        Some("credits exceed debits by 1.50 USD")
+    );
+    assert_eq!(super::out_of_balance(0, "USD"), None);
+}
+
+// A trial balance with no total row still reads: its rows are added up, and the reading says so.
+#[test]
+fn a_trial_balance_with_no_total_row_reads_with_a_note() {
+    let text = aging_text(XERO_US_TB);
+    let total = text.lines().find(|l| l.starts_with("Total,")).unwrap();
+    let b = aging(&text.replace(&format!("{total}\n"), ""));
+    assert_eq!(b.accounts.len(), 12);
+    assert_eq!(b.notes, [super::NO_TOTAL_ROW]);
+    assert_eq!(b.out_of_balance_minor, 0);
+    // And with its total row, no note.
+    assert!(aging(&text).notes.is_empty());
 }
 
 #[test]

@@ -32,6 +32,19 @@ const SUMMARY_ROWS: &[&str] = &[
     "beginning balance",
 ];
 
+// Said of a trial balance whose report has no total row: its rows are added up instead, and nothing is refused.
+pub const NO_TOTAL_ROW: &str = "no total row; totals checked by sum";
+
+// What a trial balance's debits less credits say about the books, in words: None when they agree.
+pub fn out_of_balance(minor: i64, currency: &str) -> Option<String> {
+    let shown = major(u128::from(minor.unsigned_abs()), places(currency));
+    match minor.signum() {
+        0 => None,
+        1 => Some(format!("debits exceed credits by {shown} {currency}")),
+        _ => Some(format!("credits exceed debits by {shown} {currency}")),
+    }
+}
+
 // A total, opening or closing row.
 fn summary(text: &str) -> bool {
     SUMMARY_ROWS.contains(&text.to_lowercase().as_str())
@@ -192,6 +205,11 @@ pub struct Book {
     pub named: BTreeMap<String, usize>,
     // The report's own closing rows, its total, basis and run time, never read as entries or accounts.
     pub footer_rows: usize,
+    // What the reading says about the file without refusing it, as "no total row; totals checked by sum".
+    pub notes: Vec<String>,
+    // A trial balance's debits less its credits: not 0 when the books themselves are out of balance. A finding about
+    // the books, read and carried, never a refusal.
+    pub out_of_balance_minor: i64,
     entries: Vec<Entry>,
 }
 
@@ -1114,6 +1132,8 @@ impl Reader<'_> {
             one_side: false,
             named: BTreeMap::new(),
             footer_rows,
+            notes: Vec::new(),
+            out_of_balance_minor: 0,
             entries: Vec::new(),
         };
         match report {
@@ -1170,16 +1190,15 @@ impl Reader<'_> {
             Report::TrialBalance => {
                 book.as_of = Some(self.as_of()?);
                 (book.accounts, book.footer_rows) = self.balances(rows, footer_rows)?;
-                let net = book
+                // Debits that differ from credits are the books' own finding: read, carried and said, never refused.
+                book.out_of_balance_minor = book
                     .accounts
                     .iter()
-                    .try_fold(0_i64, |n, a| n.checked_add(a.balance_minor.unwrap_or(0)));
-                if net != Some(0) {
-                    return Err(refuse(
-                        "the trial balance does not balance: its debits and credits differ",
-                    ));
+                    .try_fold(0_i64, |n, a| n.checked_add(a.balance_minor.unwrap_or(0)))
+                    .ok_or_else(|| refuse("the trial balance's amounts are too large to add up"))?;
+                if !self.tb_total(all, &book.accounts)? {
+                    book.notes.push(NO_TOTAL_ROW.to_owned());
                 }
-                self.tb_total(all, &book.accounts)?;
             }
             Report::AccountList => (book.accounts, book.footer_rows) = self.list(rows, footer_rows),
             Report::ArAgingSummary => {
@@ -1575,10 +1594,11 @@ impl Reader<'_> {
 
     // The report's own total row, when it has one: its debit and its credit are each the account rows' sum, or a SUM
     // formula over exactly those rows. A trial balance with no total row is read as before.
-    fn tb_total(&self, all: &Rows, accounts: &[Account]) -> Result<(), Error> {
+    // Whether the trial balance has a total row; a total row that disagrees with its account rows is refused.
+    fn tb_total(&self, all: &Rows, accounts: &[Account]) -> Result<bool, Error> {
         let lines: HashSet<usize> = accounts.iter().map(|a| a.line).collect();
         let (Some(first), Some(last)) = (lines.iter().min(), lines.iter().max()) else {
-            return Ok(());
+            return Ok(false);
         };
         // The first total row after the accounts that carries an amount: a footer below it is never read.
         let cols: Vec<usize> = [self.d.debit, self.d.credit]
@@ -1592,7 +1612,7 @@ impl Reader<'_> {
                 && cols.iter().any(|&c| !cell(row, Some(c)).is_empty())
         };
         let Some((line, row)) = all.iter().find(|(n, r)| n > last && total(r)) else {
-            return Ok(());
+            return Ok(false);
         };
         let places = places(&self.currency);
         let read = |text: &str, at_line: usize| -> Result<i64, Error> {
@@ -1645,7 +1665,7 @@ impl Reader<'_> {
                 ));
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     fn balances(

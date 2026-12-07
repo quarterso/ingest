@@ -251,9 +251,12 @@ pub fn read_file(
                     .map(|a| {
                         let balance = a.balance_minor.unwrap_or(0);
                         let side = if balance < 0 { "credit" } else { "debit" };
+                        // Every line carries what the whole report says, so a tie-out can report it: debits less
+                        // credits (0 when they agree), and any note on how it was read.
                         json!({"line": a.line, "record": {"type": "trial_balance_line", "account": a.name,
                             "balance_minor": balance, "side": side, "as_of": day.to_string(),
-                            "currency": book.currency}})
+                            "currency": book.currency, "out_of_balance_minor": book.out_of_balance_minor,
+                            "notes": book.notes}})
                     })
                     .collect()
             } else {
@@ -445,18 +448,46 @@ mod tests {
     }
 
     #[test]
+    fn check_says_a_trial_balance_is_out_of_balance_or_has_no_total_row() {
+        let today = time::macros::date!(2026 - 12 - 02);
+        let unbalanced =
+            b"Trial Balance\n\"As of October 31, 2026\"\n\n,Debit,Credit\nChecking,10.00,\n\
+            Sales,,9.00\nTOTAL,10.00,9.00\n";
+        let out = checked(unbalanced, None, today);
+        assert_eq!(out["reads_as"][0]["kind"], "books");
+        assert_eq!(
+            out["problems"],
+            json!([{"why": "debits exceed credits by 1.00 USD", "count": 1, "lines": []}])
+        );
+        assert!(out.get("notes").is_none());
+        let lines = records(Kind::Books, unbalanced, today, &[0; 32]).unwrap();
+        assert_eq!(lines[0]["record"]["out_of_balance_minor"], 100);
+        let untotalled = b"Trial Balance\n\"As of October 31, 2026\"\n\n,Debit,Credit\nChecking,10.00,\nSales,,10.00\n";
+        let out = checked(untotalled, None, today);
+        assert_eq!(out["notes"], json!(["no total row; totals checked by sum"]));
+        assert_eq!(out["problems"], json!([]));
+        let lines = records(Kind::Books, untotalled, today, &[0; 32]).unwrap();
+        assert_eq!(
+            lines[1]["record"]["notes"],
+            json!(["no total row; totals checked by sum"])
+        );
+    }
+
+    #[test]
     fn a_trial_balance_reads_one_line_per_account_citing_its_row() {
         let got = books("quickbooks-trial-balance.csv");
         assert_eq!(got.len(), 9);
         assert_eq!(
             got[0],
             json!({"line": 6, "record": {"type": "trial_balance_line", "account": "Mercury Checking",
-                "balance_minor": 19_596_058, "side": "debit", "as_of": "2026-10-31", "currency": "USD"}})
+                "balance_minor": 19_596_058, "side": "debit", "as_of": "2026-10-31", "currency": "USD",
+                "out_of_balance_minor": 0, "notes": []}})
         );
         assert_eq!(
             got[2],
             json!({"line": 8, "record": {"type": "trial_balance_line", "account": "Stripe Clearing",
-                "balance_minor": -25_000, "side": "credit", "as_of": "2026-10-31", "currency": "USD"}})
+                "balance_minor": -25_000, "side": "credit", "as_of": "2026-10-31", "currency": "USD",
+                "out_of_balance_minor": 0, "notes": []}})
         );
         let net: i64 = got
             .iter()
