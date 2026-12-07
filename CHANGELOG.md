@@ -4,6 +4,10 @@ All notable changes to Quarter Ingest are recorded here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **A payables aging summary reads as records.** A QuickBooks Online A/P Aging Summary (CSV) or a Xero Accounts Payable Aging Summary (.xlsx) gives one `payable_aging_line` per vendor row: `vendor`, `parent`, `buckets` (each age column as its header names it), `total_minor`, `as_of` and `currency`, with its row as `line`. It is its own record type, never `aging_line`, so a receivables check is never handed a payables file. A vendor's debit balance (a credit owed to us) stays negative on its own row and never offsets another. Every total row is checked as for receivables, including Xero's Aged Payables section, whose Total Aged Payables row must add its vendor rows and whose report Total names that row (`=B16`). `check` counts the lines. Before, both files were refused.
+
 ### Changed
 
 - **The two vendor demo-company aging exports are out of the repository.** 0.3.7 added a QuickBooks Online sample-company A/R Aging Summary and a Xero Demo Company Accounts Receivable Aging Summary to `fixtures/books/`; the vendors' terms for redistributing that data were not checked, so both are removed. In their place, `quickbooks-ar-aging-summary.csv` and `xero-ar-aging-summary.xlsx` keep every row, cell position and quirk of the real files (parent customers and their Total for rows, the report total, the run time, Xero's Percentage of total row and its `ca="1"` SUM formulas) with every name and every amount invented (none derived from the vendors' data), so each test still meets each trap. The real files are read only when `QUARTER_REAL_EXPORTS` names a folder holding them. The files remain in the history before this change.

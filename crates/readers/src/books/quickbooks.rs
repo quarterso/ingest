@@ -67,6 +67,9 @@ fn detect(h: &Head) -> Option<Report> {
     if super::aging::quickbooks(h) {
         return Some(Report::ArAgingSummary);
     }
+    if super::aging::quickbooks_payable(h) {
+        return Some(Report::ApAgingSummary);
+    }
     let books = |names: &[&str]| h.has(names);
     if books(&["detail type"]) && books(DIALECT.list_name) {
         return Some(Report::AccountList);

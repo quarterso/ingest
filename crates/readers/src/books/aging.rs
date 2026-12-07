@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-// A receivables aging summary from QuickBooks Online or Xero: one record per customer row, every total row checked.
+// A receivables or payables aging summary from QuickBooks Online or Xero: one record per customer (or vendor) row,
+// every total row checked.
 //
-// Only customer rows become records. Every parent's Total for row and the report's own total row must equal the sum
-// of the customer rows under it, column by column, or the file is refused naming the row. Each customer row's age
-// columns must add up to its Total. A row Quarter does not know is refused, never skipped.
+// Only customer rows become records. Every parent's Total for row, every section's Total row (Xero's Total Aged
+// Payables) and the report's own total row must equal the sum of the rows under it, column by column, or the file is
+// refused naming the row. Each row's age columns must add up to its Total. A row Quarter does not know is refused,
+// never skipped. A payables aging is the same report about vendors: a vendor's debit balance stays negative on its row.
+
+use std::collections::HashMap;
 
 use time::Date;
 
@@ -16,12 +20,19 @@ use crate::places;
 const GRAND_TOTALS: &[&str] = &["total", "totals", "grand total"];
 // The first cell of a row that closes a parent customer, followed by the parent's name.
 const PARENT_TOTAL: &str = "total for ";
+// The first cell of a row that closes a section of the report, as Xero's Total Aged Payables closes Aged Payables.
+const SECTION_TOTAL: &str = "total ";
 // Rows printed after the total that hold no money: Xero's share of the total in each column.
 const NOT_MONEY: &[&str] = &["percentage of total"];
 const TITLES: &[&str] = &[
     "a/r aging summary",
     "accounts receivable aging summary",
     "aged receivables summary",
+];
+const PAYABLE_TITLES: &[&str] = &[
+    "a/p aging summary",
+    "accounts payable aging summary",
+    "aged payables summary",
 ];
 
 // A receivables aging summary's header: the name column, at least one age column, and Total last.
@@ -38,6 +49,14 @@ pub(super) fn quickbooks(h: &Head) -> bool {
 
 pub(super) fn xero(h: &Head) -> bool {
     head(h, "contact", &TITLES[1..])
+}
+
+pub(super) fn quickbooks_payable(h: &Head) -> bool {
+    head(h, "", &PAYABLE_TITLES[..2])
+}
+
+pub(super) fn xero_payable(h: &Head) -> bool {
+    head(h, "contact", &PAYABLE_TITLES[1..])
 }
 
 // The day the report stands at, from its title: As of December 31, 2026, As of Dec 6, 2026 or As at 31 December 2026.
@@ -74,8 +93,10 @@ pub(super) fn aging_day(title: &str) -> Result<Date, Error> {
     }
 }
 
-// A parent customer, or the whole report: what the customer rows under it add up to, column by column.
+// A parent customer, a section, or the whole report: what the customer rows under it add up to, column by column.
 struct Scope {
+    // Its place in the report's list of groups, which says, once its total row is read, whether it is a parent.
+    id: usize,
     name: String,
     line: usize,
     sums: Vec<i64>,
@@ -86,8 +107,9 @@ struct Scope {
 }
 
 impl Scope {
-    fn new(name: &str, line: usize, columns: usize) -> Scope {
+    fn new(id: usize, name: &str, line: usize, columns: usize) -> Scope {
         Scope {
+            id,
             name: name.to_owned(),
             line,
             sums: vec![0; columns],
@@ -121,6 +143,15 @@ fn letters(mut i: usize) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
+// The row a formula =B22 names, when it names one cell of its own column.
+fn referenced(formula: &str, column: usize) -> Option<usize> {
+    let f = formula.trim().to_ascii_uppercase();
+    let n = f.strip_prefix(letters(column).as_str())?;
+    n.bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| n.parse().ok())?
+}
+
 // The rows a formula =SUM(B7:B12) adds, when it adds one range of its own column.
 fn summed(formula: &str, column: usize) -> Option<(usize, usize)> {
     let f = formula.trim().to_ascii_uppercase();
@@ -147,32 +178,38 @@ impl Reader<'_> {
         if minor < 0 { format!("-{text}") } else { text }
     }
 
-    // Each column of a total row against what the customer rows under it add up to.
+    // Each column of a total row against what the customer rows under it add up to. `checked` holds the total rows
+    // already footed, by line, with what each one's columns add up to.
     fn footed(
         &self,
         line: usize,
         row: &[String],
         scope: &Scope,
         labels: &[String],
+        checked: &HashMap<usize, Vec<i64>>,
+        noun: &str,
     ) -> Result<(), Error> {
         let what = if scope.line == 0 {
             "the report's total row".to_owned()
         } else {
-            format!("the Total for {} row", crate::mask(&scope.name))
+            format!("the {} row", crate::mask(cell(row, Some(0))))
         };
         for (j, (label, want)) in labels.iter().zip(&scope.sums).enumerate() {
             let text = cell(row, Some(j + 1));
             if let Some(formula) = text.strip_prefix('=') {
-                // A formula adds the customer rows only when it covers exactly them and no total row between.
+                // A formula adds the customer rows only when it covers exactly them and no total row between, or when
+                // it names one total row already checked whose column adds up to the same.
                 let exact = summed(formula, j + 1).is_some_and(|(a, b)| {
                     Some((a, b)) == scope.span && !scope.inner.iter().any(|t| a < *t && *t < b)
-                });
+                }) || referenced(formula, j + 1)
+                    .and_then(|r| checked.get(&r))
+                    .is_some_and(|sums| sums.get(j) == Some(want));
                 if !exact {
                     return Err(at(
                         line,
                         &format!(
                             "{what} holds the formula {text} in its {label} column, which does not add exactly \
-                             the customer rows above it; open the file in Excel and save it again"
+                             the {noun} rows above it; open the file in Excel and save it again"
                         ),
                     ));
                 }
@@ -194,7 +231,7 @@ impl Reader<'_> {
                 return Err(at(
                     line,
                     &format!(
-                        "{what} says {label} is {}, but the customer rows under it add up to {}",
+                        "{what} says {label} is {}, but the {noun} rows under it add up to {}",
                         self.shown(stated),
                         self.shown(*want)
                     ),
@@ -282,14 +319,19 @@ impl Reader<'_> {
         Ok(values)
     }
 
-    // The customer rows, and how many rows after the total hold no money. Rows are every row after the header.
-    pub(super) fn aging(&self, rows: &Rows) -> Result<(Vec<AgingLine>, usize), Error> {
+    // The customer (or vendor) rows, and how many rows after the total hold no money. Rows are every row after the
+    // header. `noun` names who a row is about in a refusal: customer for receivables, vendor for payables.
+    pub(super) fn aging(&self, rows: &Rows, noun: &str) -> Result<(Vec<AgingLine>, usize), Error> {
         let labels = self.labels()?;
         let last = labels.len();
         let buckets = labels.len() - 1;
-        let mut out: Vec<AgingLine> = Vec::new();
-        let mut report = Scope::new("", 0, labels.len());
+        // Every group opened, by id: its name, and once its total row is read, whether it is a section (closed by
+        // Total X, as Xero's Total Aged Payables) rather than a parent (closed by Total for X).
+        let mut groups: Vec<(String, bool)> = Vec::new();
+        let mut out: Vec<(AgingLine, Vec<usize>)> = Vec::new();
+        let mut report = Scope::new(usize::MAX, "", 0, labels.len());
         let mut open: Vec<Scope> = Vec::new();
+        let mut checked: HashMap<usize, Vec<i64>> = HashMap::new();
         let mut closed: Option<usize> = None;
         let mut not_money = 0;
         for (line, row) in rows {
@@ -304,7 +346,10 @@ impl Reader<'_> {
                 continue;
             }
             if name.is_empty() {
-                return Err(at(line, "the row holds amounts but names no customer"));
+                return Err(at(
+                    line,
+                    &format!("the row holds amounts but names no {noun}"),
+                ));
             }
             if let Some(total) = closed {
                 if NOT_MONEY.contains(&lower.as_str()) || (!money && stamp(name)) {
@@ -317,29 +362,42 @@ impl Reader<'_> {
                 if let Some(o) = open.last() {
                     return Err(unknown(o));
                 }
-                self.footed(line, row, &report, &labels)?;
+                self.footed(line, row, &report, &labels, &checked, noun)?;
                 closed = Some(line);
                 continue;
             }
-            if let Some(parent) = lower.strip_prefix(PARENT_TOTAL) {
-                let Some(o) = open.pop().filter(|o| o.name.eq_ignore_ascii_case(parent)) else {
+            // Total for X closes a parent; Total X closes a section, when X is the group open above it.
+            let closing = lower
+                .strip_prefix(PARENT_TOTAL)
+                .map(|n| (n, false))
+                .or_else(|| {
+                    lower
+                        .strip_prefix(SECTION_TOTAL)
+                        .filter(|n| open.last().is_some_and(|o| o.name.eq_ignore_ascii_case(n)))
+                        .map(|n| (n, true))
+                });
+            if let Some((group, section)) = closing {
+                let Some(o) = open.pop().filter(|o| o.name.eq_ignore_ascii_case(group)) else {
                     return Err(at(
                         line,
                         &format!(
-                            "the row {} closes no parent customer listed above it",
+                            "the row {} closes no parent {noun} listed above it",
                             crate::mask(name)
                         ),
                     ));
                 };
-                self.footed(line, row, &o, &labels)?;
+                self.footed(line, row, &o, &labels, &checked, noun)?;
+                groups[o.id].1 = section;
+                checked.insert(line, o.sums.clone());
                 for s in open.iter_mut().chain([&mut report]) {
                     s.inner.push(line);
                 }
                 continue;
             }
             if !money {
-                // A parent customer: its sub-customers follow until its Total for row.
-                open.push(Scope::new(name, line, labels.len()));
+                // A parent customer, or a section of the report: its rows follow until its total row.
+                open.push(Scope::new(groups.len(), name, line, labels.len()));
+                groups.push((name.to_owned(), false));
                 continue;
             }
             let values = self.leaf(line, name, row, &labels)?;
@@ -347,39 +405,49 @@ impl Reader<'_> {
             for s in open.iter_mut().chain([&mut report]) {
                 s.add(&values, line)?;
             }
-            let parent = (!open.is_empty()).then(|| {
-                open.iter()
-                    .map(|o| named(&o.name).unwrap_or_default())
-                    .collect::<Vec<_>>()
-                    .join(":")
-            });
-            out.push(AgingLine {
-                customer: named(name).unwrap_or_default(),
-                parent,
-                buckets: labels[..buckets]
-                    .iter()
-                    .cloned()
-                    .zip(values[..buckets].iter().copied())
-                    .collect(),
-                total_minor,
-                line,
-            });
+            out.push((
+                AgingLine {
+                    customer: named(name).unwrap_or_default(),
+                    parent: None,
+                    buckets: labels[..buckets]
+                        .iter()
+                        .cloned()
+                        .zip(values[..buckets].iter().copied())
+                        .collect(),
+                    total_minor,
+                    line,
+                },
+                open.iter().map(|o| o.id).collect(),
+            ));
         }
         if closed.is_none() {
-            return Err(unended(open.last()));
+            return Err(unended(open.last(), noun));
         }
         if out.is_empty() {
-            return Err(refuse("the report lists no customer with an amount"));
+            return Err(refuse(format!("the report lists no {noun} with an amount")));
         }
-        Ok((out, not_money))
+        // A row's parent is the parents it sits under, outermost first; a section is not a parent.
+        let lines = out
+            .into_iter()
+            .map(|(mut a, chain)| {
+                let parents: Vec<String> = chain
+                    .iter()
+                    .filter(|&&id| !groups[id].1)
+                    .map(|&id| named(&groups[id].0).unwrap_or_default())
+                    .collect();
+                a.parent = (!parents.is_empty()).then(|| parents.join(":"));
+                a
+            })
+            .collect();
+        Ok((lines, not_money))
     }
 }
 
 // A report with no total row may be cut short, so it is refused, naming a parent left open.
-fn unended(open: Option<&Scope>) -> Error {
+fn unended(open: Option<&Scope>, noun: &str) -> Error {
     let why = match open {
         Some(o) => format!(
-            "the parent customer {} on line {} is never closed, and ",
+            "the parent {noun} {} on line {} is never closed, and ",
             crate::mask(&o.name),
             o.line
         ),

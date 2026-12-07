@@ -228,9 +228,18 @@ pub fn read_file(
         Kind::Books => {
             let book = books::read(bytes, csv::CURRENCY)?;
             // A trial balance gives one line per account: debits positive, credits negative, as ledger lines are.
-            let lines = if let (books::Report::ArAgingSummary, Some(day)) =
-                (book.report, book.as_of)
+            let payable = book.report == books::Report::ApAgingSummary;
+            let lines = if let (
+                books::Report::ArAgingSummary | books::Report::ApAgingSummary,
+                Some(day),
+            ) = (book.report, book.as_of)
             {
+                // A payables aging is its own record type, so a receivables check is never handed one.
+                let (kind, who) = if payable {
+                    ("payable_aging_line", "vendor")
+                } else {
+                    ("aging_line", "customer")
+                };
                 // One line per customer row; the report's total rows were checked against them and are not lines.
                 book.aging
                     .iter()
@@ -240,9 +249,10 @@ pub fn read_file(
                             .iter()
                             .map(|(label, v)| json!({"label": label, "amount_minor": v}))
                             .collect();
-                        json!({"line": a.line, "record": {"type": "aging_line", "customer": a.customer,
-                            "parent": a.parent, "buckets": buckets, "total_minor": a.total_minor,
-                            "as_of": day.to_string(), "currency": book.currency}})
+                        let mut record = json!({"type": kind, "parent": a.parent, "buckets": buckets,
+                            "total_minor": a.total_minor, "as_of": day.to_string(), "currency": book.currency});
+                        record[who] = a.customer.clone().into();
+                        json!({"line": a.line, "record": record})
                     })
                     .collect()
             } else if let (books::Report::TrialBalance, Some(day)) = (book.report, book.as_of) {
@@ -477,6 +487,28 @@ mod tests {
             (&sales["record"]["side"], &sales["record"]["as_of"]),
             (&json!("credit"), &json!("2026-10-31"))
         );
+    }
+
+    #[test]
+    fn a_payables_aging_reads_as_its_own_record_type_naming_the_vendor() {
+        let got = books("quickbooks-ap-aging-summary.csv");
+        assert_eq!(got.len(), 6);
+        assert_eq!(
+            got[5],
+            json!({"line": 11, "record": {"type": "payable_aging_line", "vendor": "Glen Paper Co.",
+                "parent": null,
+                "buckets": [{"label": "CURRENT", "amount_minor": -2_500}, {"label": "1 - 30", "amount_minor": 0},
+                    {"label": "31 - 60", "amount_minor": 0}, {"label": "61 - 90", "amount_minor": 0},
+                    {"label": "91 AND OVER", "amount_minor": 0}],
+                "total_minor": -2_500, "as_of": "2026-12-06", "currency": "USD"}})
+        );
+        let xero = books("xero-ap-aging-summary.xlsx");
+        assert_eq!(xero.len(), 7);
+        assert!(
+            xero.iter()
+                .all(|v| v["record"]["type"] == "payable_aging_line")
+        );
+        assert!(xero.iter().all(|v| v["record"].get("customer").is_none()));
     }
 
     #[test]
