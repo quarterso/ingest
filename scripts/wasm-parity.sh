@@ -14,6 +14,9 @@ trap 'rm -rf "$work"' EXIT
 # One key for both runs: the native run makes it on first use, and the wasm run reads the same file as /home.
 HOME=$work/home
 export HOME
+# The native binary keeps its key under XDG_CONFIG_HOME when that is set (GitHub's runners set it); the wasm run sees
+# only HOME, so both must find the key there.
+unset XDG_CONFIG_HOME
 mkdir -p "$HOME"
 
 cases=0
