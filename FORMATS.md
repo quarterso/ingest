@@ -25,6 +25,8 @@ Sample counts were measured on 2026-12-01 against an earlier build of these read
 | books | QuickBooks Online A/P aging summary (CSV), Xero accounts payable aging summary (.xlsx) | **Real** (QuickBooks sample company, Xero US demo company), read locally; invented fixtures in the same layouts | Both read as `payable_aging_line`; every total row checked |
 | vendors | Vendor lists | Ours | Ours read |
 
+Books currency, and its limit: a books file that names a currency other than USD reads only with `--currency` naming that currency. The one form tested is a Currency column with the code on each line (`CAD`). That form is our understanding of how QuickBooks Online adds a currency to a multicurrency company's ledger; it is not taken from a real multicurrency export, and no such export has been tested. A header such as `Amount (CAD)` is detected as naming CAD, but a file headed that way is not read as a ledger: it is refused as unrecognised.
+
 Not read at all: MT940, QIF, camt.052 and camt.054, IIF, NetSuite, Square.
 
 Before any number here is quoted anywhere, rerun it on this repository's build.
