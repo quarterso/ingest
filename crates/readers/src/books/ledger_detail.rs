@@ -24,7 +24,8 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::{Value, json};
 use time::Date;
 
-use super::transactions::{Fig, day_number, heading};
+use super::aging::{referenced, summed};
+use super::transactions::{Fig, NO_CODE, day_number, heading, lacks_code};
 use super::{Book, Opening, Posting, Reader, Rows, cell, named, stated};
 use crate::Error;
 use crate::csv::{at, refuse};
@@ -38,6 +39,11 @@ const RELATED: usize = 7;
 pub(super) const FORMAT: &str = "xero-general-ledger-detail";
 pub(super) const FORMAT_AT: &str = "xero-account-transactions";
 pub(super) const ONE_SIDED: &str = "the other side of this transaction is not in the file";
+const MERGED: &str = "the file does not show which lines belong together";
+const REFERENCE: usize = 3;
+// A leftover group is searched for a zero-sum subset only up to this many lines: the search tries every subset, 2^n of
+// them, and beyond this size the reader does not guess; the lines are one-sided instead.
+const SUBSET_LIMIT: usize = 12;
 
 struct Line {
     row: usize,
@@ -46,8 +52,10 @@ struct Line {
     // The account's heading as written, lower case, and the accounts its Related account cell names.
     key: String,
     name: String,
+    reference: String,
+    // The accounts its Related account cell names, lower case, and each as the cell wrote it.
     related: Vec<String>,
-    related_shown: String,
+    related_raw: Vec<String>,
     amount: i64,
 }
 
@@ -59,7 +67,9 @@ struct Acct {
     debits: i64,
     credits: i64,
     lines: usize,
-    zero: usize,
+    zero: Vec<usize>,
+    // The first and last row of its lines.
+    span: Option<(usize, usize)>,
     total: Option<usize>,
     totals_formula: bool,
     net: bool,
@@ -73,8 +83,9 @@ fn norm(text: &str) -> String {
         .to_lowercase()
 }
 
-// "400 - Sales, 220 - Sales Tax" names two accounts; a comma not followed by a code belongs to the name.
-fn accounts_named(text: &str) -> Vec<String> {
+// "400 - Sales, 220 - Sales Tax" names two accounts; a comma not followed by a code belongs to the name. Each comes as
+// (lower case key, the text as written).
+fn accounts_named(text: &str) -> Vec<(String, String)> {
     let mut out: Vec<String> = Vec::new();
     for part in text.split(", ") {
         let coded = part
@@ -89,8 +100,8 @@ fn accounts_named(text: &str) -> Vec<String> {
         }
     }
     out.into_iter()
-        .map(|a| norm(&a))
-        .filter(|a| !a.is_empty())
+        .map(|a| (norm(&a), a.trim().to_owned()))
+        .filter(|(k, _)| !k.is_empty())
         .collect()
 }
 
@@ -135,13 +146,17 @@ impl Reader<'_> {
                     debits: 0,
                     credits: 0,
                     lines: 0,
-                    zero: 0,
+                    zero: Vec::new(),
+                    span: None,
                     total: None,
                     totals_formula: false,
                     net: false,
                     closing: Fig::Absent,
                 });
                 continue;
+            }
+            if lacks_code(first, others) {
+                return Err(at(line, NO_CODE));
             }
             let Some(acct) = accts.last_mut() else {
                 return Err(at(line, "the row comes before any account heading"));
@@ -153,8 +168,9 @@ impl Reader<'_> {
                 "no Total row ends the report, so Quarter cannot tell the file is whole; export the full report again",
             ));
         }
-        if lines.is_empty() {
-            return Err(refuse("the report holds no transaction line"));
+        // Every account saying "No transactions" is a report with no record, not a refusal; no account is.
+        if accts.is_empty() {
+            return Err(refuse("the report holds no account"));
         }
         self.carry_detail(book, &accts, &lines)
     }
@@ -180,8 +196,31 @@ impl Reader<'_> {
                 (CREDIT, acct.credits, "credit"),
             ] {
                 let text = cell(row, Some(col));
-                if text.starts_with('=') {
+                if let Some(f) = text.strip_prefix('=') {
                     acct.totals_formula = true;
+                    // A SUM over a range that is not the account's lines contradicts the file and is refused; a
+                    // formula of any other shape is not stated and is not checked. An account with no lines has
+                    // nothing for a range to contradict.
+                    if let Some(span) = acct.span {
+                        let one = (span.0 == span.1).then_some(span.0);
+                        let shaped = summed(f, col).is_some() || referenced(f, col).is_some();
+                        let ok = !shaped
+                            || summed(f, col) == Some(span)
+                            || (one.is_some() && referenced(f, col) == one);
+                        if !ok {
+                            let rows = if span.0 == span.1 {
+                                format!("row {}", span.0)
+                            } else {
+                                format!("rows {} to {}", span.0, span.1)
+                            };
+                            return Err(at(
+                                line,
+                                &format!(
+                                    "Total for {name} is {text} but the account's lines are {rows}"
+                                ),
+                            ));
+                        }
+                    }
                 } else if self.cash(text, line)? != want {
                     return Err(at(
                         line,
@@ -219,11 +258,12 @@ impl Reader<'_> {
                     return Ok(());
                 };
                 acct.closing = Fig::Stated;
-                // An opening that is a formula is not stated: nothing is left to check the closing against.
-                if acct.open_formula {
+                // An opening that is a formula, blank or has no row at all is not stated: nothing is left to check the
+                // closing against, and no opening is guessed.
+                let Some((opening, _)) = acct.opening else {
                     return Ok(());
-                }
-                let want = acct.opening.map_or(0, |(o, _)| o) + acct.debits - acct.credits;
+                };
+                let want = opening + acct.debits - acct.credits;
                 if net != want {
                     return Err(at(
                         line,
@@ -242,7 +282,11 @@ impl Reader<'_> {
             ));
         }
         if is("opening balance") {
-            if acct.opening.is_some() || acct.open_formula || acct.lines > 0 || acct.zero > 0 {
+            if acct.opening.is_some()
+                || acct.open_formula
+                || acct.lines > 0
+                || !acct.zero.is_empty()
+            {
                 return Err(at(
                     line,
                     &format!("the Opening Balance of {name} is not its first row"),
@@ -255,18 +299,26 @@ impl Reader<'_> {
             return Ok(());
         }
         let (dr, cr) = (
-            self.cash(cell(row, Some(DEBIT)), line)?,
-            self.cash(cell(row, Some(CREDIT)), line)?,
+            self.line_cash(row, DEBIT, "Debit", line)?,
+            self.line_cash(row, CREDIT, "Credit", line)?,
         );
         if first.is_empty()
             && cell(row, Some(2)).eq_ignore_ascii_case(NOTHING)
             && dr == 0
             && cr == 0
         {
-            acct.zero += 1;
+            acct.zero.push(line);
             return Ok(());
         }
         let Some(day) = day_number(first) else {
+            if first.starts_with('=') {
+                return Err(at(
+                    line,
+                    &format!(
+                        "the Date of the row under {name} is a formula; a formula is never read as a date"
+                    ),
+                ));
+            }
             return Err(at(
                 line,
                 &format!(
@@ -275,9 +327,11 @@ impl Reader<'_> {
                 ),
             ));
         };
+        self.in_period(day, line)?;
         let amount = dr
             .checked_sub(cr)
             .ok_or_else(|| at(line, "the amount is too large"))?;
+        acct.span = Some(acct.span.map_or((line, line), |(a, _)| (a, line)));
         acct.debits = acct
             .debits
             .checked_add(dr)
@@ -287,15 +341,16 @@ impl Reader<'_> {
             .checked_add(cr)
             .ok_or_else(|| at(line, "too large"))?;
         acct.lines += 1;
-        let related = cell(row, Some(RELATED));
+        let related = accounts_named(cell(row, Some(RELATED)));
         lines.push(Line {
             row: line,
             day,
             source: cell(row, Some(SOURCE)).to_owned(),
             key: norm(&acct.heading),
             name: acct.name.clone(),
-            related: accounts_named(related),
-            related_shown: related.to_owned(),
+            reference: cell(row, Some(REFERENCE)).to_owned(),
+            related: related.iter().map(|(k, _)| k.clone()).collect(),
+            related_raw: related.into_iter().map(|(_, r)| r).collect(),
             amount,
         });
         Ok(())
@@ -335,7 +390,27 @@ impl Reader<'_> {
     }
 
     fn carry_detail(&self, book: &mut Book, accts: &[Acct], lines: &[Line]) -> Result<(), Error> {
-        let (made, one_sided) = entries(lines);
+        let heads: HashMap<String, String> = accts
+            .iter()
+            .map(|a| (norm(&a.heading), a.heading.clone()))
+            .collect();
+        let Entries {
+            made,
+            one_sided,
+            merged,
+        } = entries(lines, &heads).map_err(|u| {
+            let rows: Vec<String> = u.rows.iter().map(ToString::to_string).collect();
+            at(
+                u.rows.first().copied().unwrap_or(0),
+                &format!(
+                    "rows {} are one transaction ({}, {}) with every side in the file, but its lines add up to {}, not 0",
+                    rows.join(", "),
+                    crate::mask(&u.source),
+                    u.day,
+                    self.told(i64::try_from(u.sum).unwrap_or(i64::MAX))
+                ),
+            )
+        })?;
         let mut by_line: HashMap<usize, (String, &'static str)> = HashMap::new();
         for e in &made {
             let rows: Vec<usize> = e.iter().map(|&i| lines[i].row).collect();
@@ -381,7 +456,7 @@ impl Reader<'_> {
             })?;
             book.opening_as_of = from.previous_day();
         }
-        let zero: usize = accts.iter().map(|a| a.zero).sum();
+        let zero: usize = accts.iter().map(|a| a.zero.len()).sum();
         if zero > 0 {
             book.notes.push(format!(
                 "{zero} row(s) say there were no transactions within the period"
@@ -398,9 +473,19 @@ impl Reader<'_> {
             book.notes
                 .push(format!("{} one-sided group(s): {ONE_SIDED}", cited.len()));
         }
+        let joined: Vec<Value> = merged
+            .iter()
+            .map(|(rows, source, day)| {
+                json!({"rows": rows, "source": source, "date": day.to_string(), "note": MERGED})
+            })
+            .collect();
+        if !joined.is_empty() {
+            book.notes
+                .push(format!("{} merged group(s): {MERGED}", joined.len()));
+        }
         book.xero = Some(
             json!({"format": FORMAT, "accounts": accts.iter().map(account_head).collect::<Vec<_>>(),
-            "one_sided": cited}),
+            "one_sided": cited, "merged": joined}),
         );
         Ok(())
     }
@@ -408,10 +493,9 @@ impl Reader<'_> {
 
 // What the head line says of one account: what it states, and what it leaves to formulas.
 fn account_head(a: &Acct) -> Value {
+    // An opening is stated or not: one that is a formula, blank or missing is never also called computed.
     let opening = if a.opening.is_some() {
         "stated"
-    } else if a.open_formula && a.closing == Fig::Stated {
-        "computed"
     } else {
         "not stated"
     };
@@ -420,7 +504,7 @@ fn account_head(a: &Acct) -> Value {
     } else {
         "not stated"
     };
-    let check = if a.closing == Fig::Stated && !a.open_formula {
+    let check = if a.closing == Fig::Stated && a.opening.is_some() {
         "ties"
     } else {
         "not run"
@@ -460,7 +544,8 @@ pub(super) fn head_of(
         debits: 0,
         credits: 0,
         lines: 0,
-        zero: 0,
+        zero: Vec::new(),
+        span: None,
         total: None,
         totals_formula,
         net: false,
@@ -479,17 +564,164 @@ fn top(p: &mut HashMap<usize, usize>, i: usize) -> usize {
     t
 }
 
+// What `entries` found: each entry's lines (indexes into `lines`, in row order), the lines whose other side is not in
+// the file, and the entries that may hold more than one transaction.
+struct Entries {
+    made: Vec<Vec<usize>>,
+    one_sided: Vec<OneSided>,
+    merged: Vec<(Vec<usize>, String, Date)>,
+}
+
 type OneSided = (Vec<usize>, String, String, Date, String);
+
+// A transaction whose every side is in the file but whose lines do not balance.
+struct Unbalanced {
+    rows: Vec<usize>,
+    source: String,
+    day: Date,
+    sum: i128,
+}
+
+fn total(lines: &[Line], group: &[usize]) -> i128 {
+    group.iter().map(|&i| i128::from(lines[i].amount)).sum()
+}
+
+fn gcd(a: usize, b: usize) -> usize {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+// Lines that read alike (the same account and amount) in equal numbers are copies of one transaction: a group that is
+// k exact copies is k entries, each line going to a copy in row order. Identical copies are indistinguishable, so
+// every figure and every duplicate check comes out the same whichever copy a line is assigned to (decision 2).
+fn copies(lines: &[Line], group: Vec<usize>) -> Vec<Vec<usize>> {
+    let mut count: BTreeMap<(&str, i64), usize> = BTreeMap::new();
+    for &i in &group {
+        *count
+            .entry((lines[i].key.as_str(), lines[i].amount))
+            .or_default() += 1;
+    }
+    let k = count.values().copied().fold(0, gcd);
+    if k <= 1 {
+        return vec![group];
+    }
+    let mut seen: BTreeMap<(&str, i64), usize> = BTreeMap::new();
+    let mut out: Vec<Vec<usize>> = vec![Vec::new(); k];
+    for &i in &group {
+        let key = (lines[i].key.as_str(), lines[i].amount);
+        let n = seen.entry(key).or_default();
+        out[*n * k / count[&key]].push(i);
+        *n += 1;
+    }
+    out
+}
+
+// A group that nets to zero becomes one entry, unless it holds two or more lines that each name several accounts
+// (two invoices): then the lines are first grouped by Reference, and when every such sub-group nets to zero each is its
+// own entry (exact copies one entry each, in row order). A sub-group that does not net means the file does not show
+// which lines belong together: the group stays one entry and is listed as merged, as is any entry that still holds two
+// such lines.
+fn settle(lines: &[Line], group: Vec<usize>, out: &mut Entries) {
+    let many = |g: &[usize]| g.iter().filter(|&&i| lines[i].related.len() >= 2).count() >= 2;
+    let listed = |g: &[usize]| {
+        let first = &lines[g[0]];
+        (
+            g.iter().map(|&i| lines[i].row).collect::<Vec<_>>(),
+            first.source.clone(),
+            first.day,
+        )
+    };
+    if !many(&group) {
+        out.made.push(group);
+        return;
+    }
+    let mut subs: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for &i in &group {
+        subs.entry(lines[i].reference.as_str()).or_default().push(i);
+    }
+    if subs.values().all(|g| total(lines, g) == 0) {
+        for part in subs.into_values().flat_map(|g| copies(lines, g)) {
+            if many(&part) {
+                out.merged.push(listed(&part));
+            }
+            out.made.push(part);
+        }
+        return;
+    }
+    out.merged.push(listed(&group));
+    out.made.push(group);
+}
+
+// The one set of two or more accounts' lines inside `group` that nets to zero, when exactly one such set exists and the
+// group has at most SUBSET_LIMIT lines. Several such sets, or a larger group, are not guessed at (decision 10).
+fn only_zero_subset(lines: &[Line], group: &[usize]) -> Subset {
+    let n = group.len();
+    if n > SUBSET_LIMIT {
+        return Subset::Several;
+    }
+    if n < 2 {
+        return Subset::None;
+    }
+    let mut found: Option<u32> = None;
+    for mask in 1u32..(1 << n) {
+        let picked: Vec<usize> = (0..n)
+            .filter(|b| mask >> b & 1 == 1)
+            .map(|b| group[b])
+            .collect();
+        let accounts: std::collections::HashSet<&str> =
+            picked.iter().map(|&i| lines[i].key.as_str()).collect();
+        if accounts.len() >= 2 && total(lines, &picked) == 0 {
+            if found.is_some() {
+                return Subset::Several;
+            }
+            found = Some(mask);
+        }
+    }
+    let Some(mask) = found else {
+        return Subset::None;
+    };
+    Subset::One(
+        (0..n)
+            .filter(|b| mask >> b & 1 == 1)
+            .map(|b| group[b])
+            .collect(),
+    )
+}
+
+enum Subset {
+    None,
+    One(Vec<usize>),
+    Several,
+}
+
+// "Every side is in the file", for one line of a group: each account its Related cell names has a section in the file
+// (it is a key of `heads`), and the group holds a line of that account that names this line's account back. A group
+// is whole when every one of its lines has every side in the file. Anything else (a Related account with no section,
+// or no counterpart line) leaves the line one-sided.
+fn every_side(lines: &[Line], group: &[usize], heads: &HashMap<String, String>) -> bool {
+    group.iter().all(|&i| {
+        let l = &lines[i];
+        !l.related.is_empty()
+            && l.related.iter().all(|r| {
+                heads.contains_key(r)
+                    && group
+                        .iter()
+                        .any(|&j| lines[j].key == *r && lines[j].related.contains(&l.key))
+            })
+    })
+}
 
 // Each entry's lines (indexes into `lines`, in row order), and the lines whose other side is not in the file.
 #[allow(clippy::too_many_lines)]
-fn entries(lines: &[Line]) -> (Vec<Vec<usize>>, Vec<OneSided>) {
+fn entries(lines: &[Line], heads: &HashMap<String, String>) -> Result<Entries, Unbalanced> {
     let mut buckets: BTreeMap<(Date, &str), Vec<usize>> = BTreeMap::new();
     for (i, l) in lines.iter().enumerate() {
         buckets.entry((l.day, &l.source)).or_default().push(i);
     }
-    let mut made: Vec<Vec<usize>> = Vec::new();
-    let mut one_sided: Vec<OneSided> = Vec::new();
+    let mut out = Entries {
+        made: Vec::new(),
+        one_sided: Vec::new(),
+        merged: Vec::new(),
+    };
     for bucket in buckets.values() {
         let mut taken: HashMap<usize, bool> = bucket.iter().map(|&i| (i, false)).collect();
         let names = |i: usize, j: usize| {
@@ -514,7 +746,7 @@ fn entries(lines: &[Line]) -> (Vec<Vec<usize>>, Vec<OneSided>) {
             if let Some(j) = other {
                 taken.insert(i, true);
                 taken.insert(j, true);
-                made.push(vec![i, j]);
+                out.made.push(vec![i, j]);
             }
         }
         // A line naming several accounts forms one entry with the lines that name it back, when they balance it.
@@ -539,7 +771,7 @@ fn entries(lines: &[Line]) -> (Vec<Vec<usize>>, Vec<OneSided>) {
                 for &j in &e {
                     taken.insert(j, true);
                 }
-                made.push(e);
+                out.made.push(e);
             }
         }
         // What is left, by the accounts that name each other (and the lines naming none, together).
@@ -573,27 +805,53 @@ fn entries(lines: &[Line]) -> (Vec<Vec<usize>>, Vec<OneSided>) {
             left.entry(top(&mut parent, i)).or_default().push(i);
         }
         for group in left.into_values() {
-            let sum: i128 = group.iter().map(|&i| i128::from(lines[i].amount)).sum();
-            if sum == 0 {
+            if total(lines, &group) == 0 {
                 // The file cannot tell which lines belong to which payment; no amount is merged or lost.
-                made.push(group);
+                settle(lines, group, &mut out);
                 continue;
             }
+            // A split payment with a stray line: when exactly one set of lines nets to zero, it is one entry and the
+            // rest are one-sided.
+            let found = only_zero_subset(lines, &group);
+            let rest = if let Subset::One(subset) = found {
+                let rest: Vec<usize> = group
+                    .iter()
+                    .copied()
+                    .filter(|i| !subset.contains(i))
+                    .collect();
+                settle(lines, subset, &mut out);
+                rest
+            } else if matches!(found, Subset::None) && every_side(lines, &group, heads) {
+                // Every side of this transaction is in the file and its lines do not balance: refused, not guessed.
+                let first = &lines[group[0]];
+                return Err(Unbalanced {
+                    rows: group.iter().map(|&i| lines[i].row).collect(),
+                    source: first.source.clone(),
+                    day: first.day,
+                    sum: total(lines, &group),
+                });
+            } else {
+                group
+            };
             let mut by_account: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-            for &i in &group {
-                made.push(vec![i]);
+            for &i in &rest {
+                out.made.push(vec![i]);
                 by_account.entry(lines[i].key.as_str()).or_default().push(i);
             }
             for members in by_account.values() {
                 let first = &lines[members[0]];
-                let mut related: Vec<&str> = Vec::new();
+                // Each Related account as the matching account heading writes it, so a reader of the head compares
+                // exact strings whatever case the Related cell used; a name with no section stays as written.
+                let mut related: Vec<String> = Vec::new();
                 for &i in members {
-                    let shown = lines[i].related_shown.as_str();
-                    if !related.contains(&shown) {
-                        related.push(shown);
+                    for (k, raw) in lines[i].related.iter().zip(&lines[i].related_raw) {
+                        let shown = heads.get(k).unwrap_or(raw);
+                        if !related.contains(shown) {
+                            related.push(shown.clone());
+                        }
                     }
                 }
-                one_sided.push((
+                out.one_sided.push((
                     members.iter().map(|&i| lines[i].row).collect(),
                     first.name.clone(),
                     first.source.clone(),
@@ -603,9 +861,11 @@ fn entries(lines: &[Line]) -> (Vec<Vec<usize>>, Vec<OneSided>) {
             }
         }
     }
-    made.sort_by_key(|e| e.iter().map(|&i| lines[i].row).min());
-    one_sided.sort_by_key(|o| o.0.first().copied());
-    (made, one_sided)
+    out.made
+        .sort_by_key(|e| e.iter().map(|&i| lines[i].row).min());
+    out.one_sided.sort_by_key(|o| o.0.first().copied());
+    out.merged.sort_by_key(|m| m.0.first().copied());
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -616,9 +876,18 @@ mod tests {
     fn a_related_account_cell_splits_on_codes_not_on_commas() {
         assert_eq!(
             accounts_named("400 - Sales, 220 - Sales Tax"),
-            ["400 - sales", "220 - sales tax"]
+            [
+                ("400 - sales".to_owned(), "400 - Sales".to_owned()),
+                ("220 - sales tax".to_owned(), "220 - Sales Tax".to_owned())
+            ]
         );
-        assert_eq!(accounts_named("400 - Sales, Gifts"), ["400 - sales, gifts"]);
-        assert_eq!(accounts_named(""), Vec::<String>::new());
+        assert_eq!(
+            accounts_named("400 - Sales, Gifts"),
+            [(
+                "400 - sales, gifts".to_owned(),
+                "400 - Sales, Gifts".to_owned()
+            )]
+        );
+        assert_eq!(accounts_named("").len(), 0);
     }
 }

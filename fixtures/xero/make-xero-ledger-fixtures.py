@@ -109,21 +109,24 @@ class Ledger:
         self.map = {}  # a note of where each thing landed, printed when the generator runs
 
     def account(self, heading, opening, lines, closing="literal", total="cached0", running="zero",
-                text_date=None, opening_shown="literal"):
+                text_date=None, opening_shown="literal", line_formula=None, sum_to=None):
         t = lambda f: ("f", f, None if total == "nocache" else 0)
         self.rows.append((self.r, [heading]))
         self.map[heading] = {"heading": self.r}
         self.r += 1
         dr, cr = split(opening)
         o = self.r
-        if opening_shown == "formula":  # the opening cells are formulas (saved as 0): not stated
+        if opening_shown == "none":  # no Opening Balance row at all
+            o = self.r - 1
+        elif opening_shown == "formula":  # the opening cells are formulas (saved as 0): not stated
             dr, cr = ("f", f"SUM(E{o}:E{o})", 0), ("f", f"SUM(F{o}:F{o})", 0)
         elif opening_shown == "empty":  # the opening cells are blank: not stated
             dr = cr = None
-        self.rows.append((o, ["Opening Balance", None, None, None, dr, cr,
-                              ("f", f"(E{o} - F{o})", 0 if running != "correct" else opening), None]))
+        if opening_shown != "none":
+            self.rows.append((o, ["Opening Balance", None, None, None, dr, cr,
+                                  ("f", f"(E{o} - F{o})", 0 if running != "correct" else opening), None]))
+            self.r += 1
         self.map[heading]["opening"] = o
-        self.r += 1
         bal, prev, first, ds, cs = D(opening), o, self.r, D(0), D(0)
         self.map[heading]["lines"] = []
         for i, (day, source, desc, ref, amount, related) in enumerate(lines):
@@ -136,6 +139,8 @@ class Ledger:
                 ds, cs = ds + d, cs + c
                 cached = {"zero": 0, "stale": D("999.99") + i, "correct": bal}[running]
                 shown = text_date if text_date and i == 0 else ("day", serial(*day))
+                if line_formula and i == 0:  # the first line's Debit or Credit is a formula, not a number
+                    d, c = (("f", "E1+0", 0), c) if line_formula == "debit" else (d, ("f", "F1+0", 0))
                 self.rows.append((r, [shown, source, desc, ref, d, c, ("f", f"((G{prev} + E{r}) - F{r})", cached),
                                       related]))
                 self.map[heading]["lines"].append(r)
@@ -143,7 +148,7 @@ class Ledger:
             self.r += 1
         last = self.r - 1
         tr = self.r
-        self.rows.append((tr, [f"Total {heading}", None, None, None, t(f"SUM(E{first}:E{last})"),
+        self.rows.append((tr, [f"Total {heading}", None, None, None, t(f"SUM(E{first}:E{sum_to or last})"),
                                t(f"SUM(F{first}:F{last})"), t(f"G{last}"), None]))
         self.totals.append(tr)
         self.rows.append((tr + 1, ["Net movement", None, None, None, ds, cs, ds - cs, None]))
@@ -360,9 +365,168 @@ def account_transactions(name="account-transactions.xlsx", debit_to=None):
     print(name, {"lines": list(range(9, last + 1)), "total": r, "closing": r + 1, "final": r + 3})
 
 
+# ---- Round 2 (reviewer's findings): everything below only adds files; the files above are unchanged.
+
+
+# (l) An invoice whose sides are all in the file but do not balance: a receivable debit of 110.00 against a tax credit
+# of 20.00 and a revenue credit of 100.00. Refused, naming the three rows.
+def invoice_unbalanced():
+    g = Ledger()
+    g.account(AR, 0, [(d(12), RI, "Invoice: Oak Hall", "INV-9401", 110, f"{TAX}, {SALES}")])
+    g.account(TAX, 0, [(d(12), RI, "Invoice: Oak Hall", "INV-9401", -20, AR)])
+    g.account(SALES, 0, [(d(12), RI, "Invoice: Oak Hall", "INV-9401", -100, AR)])
+    g.finish("gl-invoice-unbalanced.xlsx")
+
+
+# (m) A payment whose two sides are both in the file but differ: bank 100.00 against receivable 90.00. Refused.
+def pair_unbalanced():
+    g = Ledger()
+    g.account(BANK, 1000, [(d(13), RP, "Payment: Pine Lane", "INV-9402", 100, AR)])
+    g.account(AR, 500, [(d(13), RP, "Payment: Pine Lane", "Pine order", -90, BANK)])
+    g.finish("gl-pair-unbalanced.xlsx")
+
+
+# (n) No Opening Balance row on the bank account, and a typed Closing Balance (1250.00) that no opening of ours would
+# explain: the opening is not stated, there is no opening_balance_line, and the closing check is not run.
+def no_opening_row():
+    g = Ledger()
+    g.account(BANK, 1000, [(d(4), "Receive Money", "Market stall takings", "MS-1", 200, SALES),
+                           (d(6), "Receive Money", "Market stall takings", "MS-2", 50, SALES)],
+              closing=1250, opening_shown="none")
+    g.account(SALES, 0, [(d(4), "Receive Money", "Market stall takings", "MS-1", -200, BANK),
+                         (d(6), "Receive Money", "Market stall takings", "MS-2", -50, BANK)])
+    g.finish("gl-no-opening-row.xlsx")
+
+
+# (o) A Related account cell that writes the sales account in lower case (and one extra space): the head says
+# the matching heading's own text.
+def related_lower_case():
+    g = Ledger()
+    g.account(BANK, 1000, [(d(4), "Receive Money", "Market stall takings", "MS-1", 300, SALES),
+                           (d(5), "Receive Money", "Market stall takings", "MS-2", 40, "400 -  studio sales")])
+    g.account(SALES, 0, [(d(4), "Receive Money", "Market stall takings", "MS-1", -300, BANK)])
+    g.finish("gl-related-lower-case.xlsx")
+
+
+# (p) A formula in a line's Debit (and, in the second file, its Credit): refused, never read as an amount.
+def line_formulas():
+    for name, side in (("gl-line-debit-formula.xlsx", "debit"), ("gl-line-credit-formula.xlsx", "credit")):
+        g = Ledger()
+        amount = 200 if side == "debit" else -200
+        g.account(BANK, 1000, [(d(4), "Receive Money", "Market stall takings", "MS-1", amount, SALES)], line_formula=side)
+        g.account(SALES, 0, [(d(4), "Receive Money", "Market stall takings", "MS-1", -amount, BANK)])
+        g.finish(name)
+
+
+# (q) A date cell that is a formula (=DATE(2026,11,4)): refused, the message says the date is a formula.
+def date_formula():
+    g = Ledger()
+    g.account(BANK, 1000, [(d(4), "Receive Money", "Market stall takings", "MS-1", 200, SALES)],
+              text_date=("f", "DATE(2026,11,4)", None))
+    g.account(SALES, 0, [(d(4), "Receive Money", "Market stall takings", "MS-1", -200, BANK)])
+    g.finish("gl-date-formula.xlsx")
+
+
+# (r) Every account says "No transactions" and its Opening Balance is a formula: no record, no refusal, the head lists
+# both accounts.
+def only_no_transactions():
+    g = Ledger()
+    g.account(BANK, 0, [(None, None, "No transactions within this period", None, 0, None)], opening_shown="formula")
+    g.account(SALES, 0, [(None, None, "No transactions within this period", None, 0, None)], opening_shown="formula")
+    g.finish("gl-only-no-transactions.xlsx")
+
+
+# (s) An account heading with no code ("Petty Cash"): refused, naming the row.
+def uncoded_heading():
+    g = Ledger()
+    g.account(BANK, 1000, [(d(4), "Receive Money", "Market stall takings", "MS-1", 200, SALES)])
+    g.account("Petty Cash", 0, [(d(4), "Receive Money", "Market stall takings", "MS-1", -200, BANK)])
+    g.finish("gl-uncoded-heading.xlsx")
+
+
+# (t) Two different invoices the same day (110.00 and 220.00), each with its own Reference on every side: two entries.
+# Two IDENTICAL invoices (same Reference too): two entries, in row order. Two invoices whose lines carry a different
+# Reference on every line, so no Reference splits them: one entry, listed as merged.
+def invoices():
+    def invoice(g_ar, g_tax, g_sales, n, total, refs):
+        tax = total / 11
+        g_ar.append((d(12), RI, "Invoice: Oak Hall", refs[0], total, f"{TAX}, {SALES}"))
+        g_tax.append((d(12), RI, "Invoice: Oak Hall", refs[1], -tax, AR))
+        g_sales.append((d(12), RI, "Invoice: Oak Hall", refs[2], -(total - tax), AR))
+    for name, specs in (
+        ("gl-two-different-invoices.xlsx", [(110, ("INV-1", "INV-1", "INV-1")), (220, ("INV-2", "INV-2", "INV-2"))]),
+        ("gl-two-identical-invoices.xlsx", [(110, ("INV-1", "INV-1", "INV-1")), (110, ("INV-1", "INV-1", "INV-1"))]),
+        ("gl-two-invoices-merged.xlsx", [(110, ("A-1", "T-1", "S-1")), (220, ("A-2", "T-2", "S-2"))]),
+    ):
+        a, t, sl = [], [], []
+        for n, (total, refs) in enumerate(specs):
+            invoice(a, t, sl, n, D(total), refs)
+        g = Ledger()
+        g.account(AR, 0, a)
+        g.account(TAX, 0, t)
+        g.account(SALES, 0, sl)
+        g.finish(name)
+
+
+# (u) A split payment plus a stray bank line whose receivable side is missing: bank 100.00 and 50.00 against receivable
+# 60.00 and 40.00. Exactly one set nets to zero (100 - 60 - 40): one entry of three lines; the 50.00 is one-sided.
+def split_plus_stray():
+    g = Ledger()
+    g.account(BANK, 1000, [(d(13), RP, "Payment: Dune Framers", "INV-9501", 100, AR),
+                           (d(13), RP, "Payment: Dune Framers", "INV-9502", 50, AR)])
+    g.account(AR, 500, [(d(13), RP, "Payment: Dune Framers", "Dune order, part 1", -60, BANK),
+                        (d(13), RP, "Payment: Dune Framers", "Dune order, part 2", -40, BANK)])
+    g.finish("gl-split-plus-stray.xlsx")
+
+
+# (v) Two sets net to zero (100 - 60 - 40 and 70 - 50 - 20) and a stray 5.00: no guess, all seven lines one-sided.
+def split_plus_stray_ambiguous():
+    g = Ledger()
+    g.account(BANK, 1000, [(d(13), RP, "Payment: Dune Framers", "INV-9601", 100, AR),
+                           (d(13), RP, "Payment: Dune Framers", "INV-9602", 70, AR),
+                           (d(13), RP, "Payment: Dune Framers", "INV-9603", 5, AR)])
+    g.account(AR, 500, [(d(13), RP, "Payment: Dune Framers", "Dune order, part 1", -60, BANK),
+                        (d(13), RP, "Payment: Dune Framers", "Dune order, part 2", -40, BANK),
+                        (d(13), RP, "Payment: Dune Framers", "Dune order, part 3", -50, BANK),
+                        (d(13), RP, "Payment: Dune Framers", "Dune order, part 4", -20, BANK)])
+    g.finish("gl-split-plus-stray-ambiguous.xlsx")
+
+
+# (w) The 12-line limit of the search: bank 100.00 against eleven receivable lines of 8.00 (12 lines, no set nets to
+# zero, every side in the file: refused) and against twelve (13 lines, over the limit: no guess, one-sided, reads).
+def subset_limit():
+    for name, n in (("gl-twelve-lines-unbalanced.xlsx", 11), ("gl-thirteen-lines-unbalanced.xlsx", 12)):
+        g = Ledger()
+        g.account(BANK, 1000, [(d(13), RP, "Payment: Dune Framers", "INV-9701", 100, AR)])
+        g.account(AR, 500, [(d(13), RP, "Payment: Dune Framers", f"Dune order {i}", -8, BANK) for i in range(n)])
+        g.finish(name)
+
+
+# (x) A SUM Total whose range stops a row short of the account's lines: refused, naming the account, the formula and
+# the rows it should cover.
+def gl_sum_contradicts():
+    g = Ledger()
+    # The bank's lines are rows 8 and 9; its debit Total sums row 8 only.
+    g.account(BANK, 1000, [(d(4), "Receive Money", "Market stall takings", "MS-1", 200, SALES),
+                           (d(6), "Receive Money", "Market stall takings", "MS-2", 50, SALES)], sum_to=8)
+    g.account(SALES, 0, [(d(4), "Receive Money", "Market stall takings", "MS-1", -200, BANK),
+                         (d(6), "Receive Money", "Market stall takings", "MS-2", -50, BANK)])
+    g.finish("gl-sum-contradicts.xlsx")
+
+
+# (y) A line dated 2 December 2026 under a title whose period is November: refused, naming the row and the period.
+def outside_period():
+    g = Ledger()
+    g.account(BANK, 1000, [((2026, 12, 2), "Receive Money", "Market stall takings", "MS-1", 200, SALES)])
+    g.account(SALES, 0, [((2026, 12, 2), "Receive Money", "Market stall takings", "MS-1", -200, BANK)])
+    g.finish("gl-outside-period.xlsx")
+
+
 for make in (all_row_kinds, formula_total_no_cache, one_sided, closing_disagrees, closing_formula, opening_not_stated,
              running_balance, identical_payments, split_payment,
-             two_split_payments, text_date, account_transactions):
+             two_split_payments, text_date, account_transactions, invoice_unbalanced, pair_unbalanced, no_opening_row,
+             related_lower_case, line_formulas, date_formula, only_no_transactions, uncoded_heading, invoices,
+             split_plus_stray, split_plus_stray_ambiguous, subset_limit, gl_sum_contradicts, outside_period):
     make()
 
 # The same report with the debit Total hand-edited to stop a row short of the account's lines (rows 9 to 11).

@@ -191,7 +191,8 @@ impl Server {
     fn read(&self, args: &Value) -> Result<Value, String> {
         let (path, bytes, given) = self.file(args)?;
         let kind = read::kind_of(&bytes, given, self.today)?;
-        let all = read::records(kind, &bytes, self.today, &self.key).map_err(|e| e.to_string())?;
+        let all = read::records(kind, &bytes, self.today, &self.key)
+            .map_err(|e| crate::workbook_noun(&path, e.to_string()))?;
         let offset = usize::try_from(args["offset"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX);
         let limit = usize::try_from(
             args["limit"]

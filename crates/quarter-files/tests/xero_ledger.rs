@@ -571,3 +571,226 @@ fn a_sum_total_that_contradicts_the_lines_is_refused_with_the_rows_it_should_cov
         "{why}"
     );
 }
+
+// ---- Round 2. Assert messages here never print a refusal, a head or an account name.
+
+// A refusal of an .xlsx says "file", never "CSV file".
+fn says_file_not_csv(why: &str) {
+    assert!(
+        why.contains("refusing this file") && !why.contains("CSV file"),
+        "the refusal's noun for a workbook"
+    );
+}
+
+// (2) A transaction whose every side is in the file but whose lines do not balance is refused, naming the rows.
+#[test]
+fn a_transaction_with_every_side_in_the_file_that_does_not_balance_is_refused() {
+    let why = refused("gl-invoice-unbalanced.xlsx");
+    assert!(why.contains("rows 8, 15, 22"), "the rows of the invoice");
+    assert!(why.contains("every side in the file"), "the reason");
+    says_file_not_csv(&why);
+    let why = refused("gl-pair-unbalanced.xlsx");
+    assert!(why.contains("rows 8, 15"), "the rows of the payment");
+}
+
+// (4) An account with no Opening Balance row: opening not stated, no opening_balance_line, the closing check not run
+// (the typed closing of 1250.00 would not equal any opening plus the lines, and the file still reads).
+#[test]
+fn an_account_with_no_opening_row_is_not_stated_and_its_closing_is_not_checked() {
+    let g = read("gl-no-opening-row.xlsx");
+    let a = account_head(&g, "Checking Account");
+    assert_eq!(a["opening"], "not stated");
+    assert_eq!(a["closing"], "stated");
+    assert_eq!(a["closing_check"], "not run");
+    assert!(
+        says(&a).contains(&"opening not stated".to_owned()),
+        "the account says its opening is not stated"
+    );
+    // Only the sales account has an Opening Balance row.
+    expect_openings(&g, &[(14, "Studio Sales", 0)]);
+    assert_eq!(
+        g.lines.len(),
+        4,
+        "the four lines still read as records of their rows"
+    );
+}
+
+// (5) A Related account the file writes in lower case is named in the head as the matching heading writes it.
+#[test]
+fn a_related_account_is_named_as_its_heading_writes_it() {
+    let g = read("gl-related-lower-case.xlsx");
+    let one = one_sided(&g);
+    assert_eq!(one.len(), 1, "one one-sided line");
+    assert_eq!(one[0]["rows"], serde_json::json!([9]));
+    assert_eq!(one[0]["related"], "400 - Studio Sales");
+}
+
+// (6a) A formula in a line's Debit or Credit is never read as an amount.
+#[test]
+fn a_formula_in_a_lines_debit_or_credit_is_refused_as_a_formula() {
+    for name in ["gl-line-debit-formula.xlsx", "gl-line-credit-formula.xlsx"] {
+        let why = refused(name);
+        assert!(names_row(&why, 8), "the row of the line");
+        assert!(
+            why.contains("is a formula; a formula is never read as an amount"),
+            "the refusal says it is a formula"
+        );
+    }
+}
+
+// (6b) A date that is a formula is refused as a formula.
+#[test]
+fn a_date_that_is_a_formula_is_refused_as_a_formula() {
+    let why = refused("gl-date-formula.xlsx");
+    assert!(names_row(&why, 8), "the row of the line");
+    assert!(
+        why.contains("is a formula; a formula is never read as a date"),
+        "the refusal says the date is a formula"
+    );
+}
+
+// (6c) An opening that is a formula is "not stated" only, never "computed" as well.
+#[test]
+fn an_opening_that_is_a_formula_is_never_computed() {
+    let g = read("gl-opening-not-stated.xlsx");
+    for name in ["Checking Account", "Studio Sales"] {
+        assert_eq!(account_head(&g, name)["opening"], "not stated");
+    }
+}
+
+// (6d) Every account saying "No transactions": no record and no refusal; the head still lists the accounts.
+#[test]
+fn a_report_where_every_account_has_no_transactions_reads_with_no_record() {
+    let g = read("gl-only-no-transactions.xlsx");
+    assert_eq!(g.lines.len(), 0);
+    assert_eq!(g.openings.len(), 0);
+    assert_eq!(g.head["accounts"].as_array().map(Vec::len), Some(2));
+}
+
+// (6e) An account heading with no code is refused, naming its row.
+#[test]
+fn an_account_heading_without_its_code_is_refused_naming_the_row() {
+    let why = refused("gl-uncoded-heading.xlsx");
+    assert!(names_row(&why, 13), "the row of the heading");
+    assert!(why.contains("lacks its code"), "the refusal says why");
+}
+
+fn merged(g: &Got) -> Vec<Value> {
+    g.head["merged"].as_array().cloned().unwrap_or_default()
+}
+
+// Entry merging: two different invoices the same day are two entries; two identical invoices are two entries, in
+// row order; two invoices that no Reference can split are one entry, listed as merged.
+#[test]
+fn two_invoices_the_same_day_are_two_entries_unless_no_reference_splits_them() {
+    for name in [
+        "gl-two-different-invoices.xlsx",
+        "gl-two-identical-invoices.xlsx",
+    ] {
+        let g = read(name);
+        assert_eq!(g.lines.len(), 6);
+        assert_eq!(entries(&g), [vec![8, 16, 24], vec![9, 17, 25]]);
+        assert_eq!(merged(&g).len(), 0, "nothing merged");
+    }
+    let g = read("gl-two-invoices-merged.xlsx");
+    assert_eq!(g.lines.len(), 6);
+    assert_eq!(entries(&g), [vec![8, 9, 16, 17, 24, 25]]);
+    let m = merged(&g);
+    assert_eq!(m.len(), 1, "one merged entry");
+    assert_eq!(m[0]["rows"], serde_json::json!([8, 9, 16, 17, 24, 25]));
+    assert_eq!(
+        m[0]["note"],
+        "the file does not show which lines belong together"
+    );
+}
+
+// Split plus stray: exactly one set of lines nets to zero, so it is one entry and the stray is one-sided.
+#[test]
+fn a_split_payment_with_a_stray_line_is_one_entry_and_the_stray_is_one_sided() {
+    let g = read("gl-split-plus-stray.xlsx");
+    assert_eq!(entries(&g), [vec![8, 16, 17], vec![9]]);
+    let one = one_sided(&g);
+    assert_eq!(one.len(), 1, "the stray alone");
+    assert_eq!(one[0]["rows"], serde_json::json!([9]));
+}
+
+// Two sets net to zero: no guess, every line one-sided, no refusal.
+#[test]
+fn two_ways_to_net_to_zero_leave_every_line_one_sided() {
+    let g = read("gl-split-plus-stray-ambiguous.xlsx");
+    assert_eq!(g.lines.len(), 7);
+    assert_eq!(entries(&g).len(), 7, "each line its own entry");
+    let rows: Vec<Value> = one_sided(&g).iter().map(|o| o["rows"].clone()).collect();
+    assert_eq!(
+        rows,
+        [
+            serde_json::json!([8, 9, 10]),
+            serde_json::json!([17, 18, 19, 20])
+        ]
+    );
+}
+
+// The search stops at 12 lines: 12 lines with no zero set and every side in the file are refused; 13 are not searched
+// and not guessed at, so they read as one-sided.
+#[test]
+fn the_zero_set_search_stops_at_twelve_lines() {
+    let why = refused("gl-twelve-lines-unbalanced.xlsx");
+    assert!(
+        why.contains("every side in the file"),
+        "twelve lines are refused"
+    );
+    let g = read("gl-thirteen-lines-unbalanced.xlsx");
+    assert_eq!(g.lines.len(), 13);
+    assert_eq!(one_sided(&g).len(), 2, "thirteen lines are one-sided");
+}
+
+// (g) A SUM Total in General Ledger Detail whose range contradicts the lines is refused like Account Transactions'.
+#[test]
+fn a_gl_sum_total_that_contradicts_the_lines_is_refused_with_the_rows_it_should_cover() {
+    let why = refused("gl-sum-contradicts.xlsx");
+    assert!(names_row(&why, 10), "the Total row");
+    assert!(
+        why.contains(
+            "Total for 090 - Checking Account is =SUM(E8:E8) but the account's lines are rows 8 to 9"
+        ),
+        "the account, the formula and the rows it should cover"
+    );
+}
+
+// (h) A line dated outside the title's period is refused, naming the row and the period.
+#[test]
+fn a_line_dated_outside_the_titles_period_is_refused() {
+    let why = refused("gl-outside-period.xlsx");
+    assert!(names_row(&why, 8), "the row of the line");
+    assert!(
+        why.contains("2026-12-02") && why.contains("2026-11-01") && why.contains("2026-11-30"),
+        "the date and the period"
+    );
+}
+
+// Every round 2 fixture exists next to its generator.
+#[test]
+fn every_round_two_fixture_exists() {
+    for name in [
+        "gl-invoice-unbalanced.xlsx",
+        "gl-pair-unbalanced.xlsx",
+        "gl-no-opening-row.xlsx",
+        "gl-related-lower-case.xlsx",
+        "gl-line-debit-formula.xlsx",
+        "gl-line-credit-formula.xlsx",
+        "gl-date-formula.xlsx",
+        "gl-only-no-transactions.xlsx",
+        "gl-uncoded-heading.xlsx",
+        "gl-two-different-invoices.xlsx",
+        "gl-two-identical-invoices.xlsx",
+        "gl-two-invoices-merged.xlsx",
+        "gl-split-plus-stray.xlsx",
+        "gl-split-plus-stray-ambiguous.xlsx",
+        "gl-twelve-lines-unbalanced.xlsx",
+        "gl-thirteen-lines-unbalanced.xlsx",
+        "gl-sum-contradicts.xlsx",
+        "gl-outside-period.xlsx",
+    ] {
+        assert!(Path::new(&fixture(name)).exists(), "a round 2 fixture");
+    }
+}

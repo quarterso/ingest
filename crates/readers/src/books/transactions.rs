@@ -83,6 +83,21 @@ pub(super) fn heading(text: &str) -> Option<String> {
         .then(|| name.trim().to_owned())
 }
 
+pub(super) const NO_CODE: &str = "this row has only a first cell and is no total or balance: it looks like an account heading that lacks its code (an account heading reads \"code - name\")";
+
+// A row with only its first cell filled that is no heading, total, balance or date: an account heading without its code.
+pub(super) fn lacks_code(first: &str, others: bool) -> bool {
+    let word = ["opening balance", "closing balance", "net movement"]
+        .iter()
+        .any(|w| first.eq_ignore_ascii_case(w));
+    !others
+        && !first.is_empty()
+        && !word
+        && !first.starts_with("Total ")
+        && !first.starts_with('=')
+        && day_number(first).is_none()
+}
+
 // A Date cell: the day the workbook reader wrote for a date-formatted cell, as 2026-10-06.
 pub(super) fn day_number(text: &str) -> Option<Date> {
     date(text.trim(), "%Y-%m-%d")
@@ -95,6 +110,39 @@ impl Reader<'_> {
         }
         amount(text, Some(','), '.', places(&self.currency))
             .ok_or_else(|| at(line, "a debit or credit is not an amount Quarter can read"))
+    }
+
+    // A line's Debit or Credit cell: an amount, or nothing. A formula is never read as an amount.
+    pub(super) fn line_cash(
+        &self,
+        row: &[String],
+        col: usize,
+        label: &str,
+        line: usize,
+    ) -> Result<i64, Error> {
+        let text = cell(row, Some(col));
+        if text.starts_with('=') {
+            return Err(at(
+                line,
+                &format!(
+                    "the {label} of this row is a formula; a formula is never read as an amount"
+                ),
+            ));
+        }
+        self.cash(text, line)
+    }
+
+    // A line dated outside the period the report's title states is refused, naming the row and the period.
+    pub(super) fn in_period(&self, day: Date, line: usize) -> Result<(), Error> {
+        match stated(self.head.title) {
+            Some((from, to)) if day < from || day > to => Err(at(
+                line,
+                &format!(
+                    "the line is dated {day}, outside the report's period ({from} to {to}); a line outside the period is refused"
+                ),
+            )),
+            _ => Ok(()),
+        }
     }
 
     pub(super) fn told(&self, minor: i64) -> String {
@@ -221,6 +269,9 @@ impl Reader<'_> {
                 });
                 continue;
             }
+            if lacks_code(first, others) {
+                return Err(at(line, NO_CODE));
+            }
             let Some(part) = parts.last_mut() else {
                 return Err(at(line, "the row comes before any account heading"));
             };
@@ -231,12 +282,14 @@ impl Reader<'_> {
                 "no Total row ends the report, so Quarter cannot tell the file is whole; export the full report again",
             ));
         }
-        if lines.is_empty() {
-            return Err(refuse("the report holds no transaction line"));
+        // Every account saying "No transactions" is a report with no record, not a refusal; no account is.
+        if parts.is_empty() {
+            return Err(refuse("the report holds no account"));
         }
         self.carry(book, &parts, &lines, zero_rows)
     }
 
+    #[allow(clippy::too_many_lines)]
     // One row of an account's part: its Opening Balance, a line, a zero row, its Total row or its Closing Balance.
     fn part_row(
         &self,
@@ -269,11 +322,12 @@ impl Reader<'_> {
                 return Ok(());
             };
             part.closing = Fig::Stated;
-            // An opening that is a formula is not stated: nothing is left to check the closing against.
-            if part.open_formula {
+            // An opening that is a formula, blank or has no row at all is not stated: nothing is left to check the
+            // closing against, and no opening is guessed.
+            let Some((opening, _)) = part.opening else {
                 return Ok(());
-            }
-            let want = part.opening.map_or(0, |(o, _)| o) + part.debits - part.credits;
+            };
+            let want = opening + part.debits - part.credits;
             if net != want {
                 return Err(at(
                     line,
@@ -304,8 +358,8 @@ impl Reader<'_> {
             return Ok(());
         }
         let (dr, cr) = (
-            self.cash(cell(row, Some(DEBIT)), line)?,
-            self.cash(cell(row, Some(CREDIT)), line)?,
+            self.line_cash(row, DEBIT, "Debit", line)?,
+            self.line_cash(row, CREDIT, "Credit", line)?,
         );
         let net = dr
             .checked_sub(cr)
@@ -320,6 +374,14 @@ impl Reader<'_> {
             return Ok(());
         }
         let Some(day) = day_number(first) else {
+            if first.starts_with('=') {
+                return Err(at(
+                    line,
+                    &format!(
+                        "the Date of the row under {name} is a formula; a formula is never read as a date"
+                    ),
+                ));
+            }
             return Err(at(
                 line,
                 &format!(
@@ -328,6 +390,7 @@ impl Reader<'_> {
                 ),
             ));
         };
+        self.in_period(day, line)?;
         part.span = Some(part.span.map_or((line, line), |(a, _)| (a, line)));
         part.debits = part
             .debits
