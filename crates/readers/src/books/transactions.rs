@@ -142,6 +142,21 @@ impl Reader<'_> {
             } else {
                 self.cash(text, line)? == want
             };
+            if !ok && text.starts_with('=') {
+                let rows = match (part.span, part.zero.as_slice()) {
+                    (Some((a, b)), _) if a != b => format!("rows {a} to {b}"),
+                    (Some((a, _)), _) => format!("row {a}"),
+                    (None, [a, ..]) => format!("row {a}"),
+                    (None, []) => "none".to_owned(),
+                };
+                return Err(at(
+                    line,
+                    &format!(
+                        "Total for {} is {text} but the account's lines are {rows}",
+                        crate::mask(&part.heading)
+                    ),
+                ));
+            }
             if !ok {
                 return Err(at(
                     line,

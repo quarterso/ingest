@@ -249,7 +249,11 @@ fn typed_openings_are_records_and_stated() {
             (49, "Rent", 0),
         ],
     );
-    assert!(!g.head.to_string().contains("not stated"), "{}", g.head);
+    assert!(
+        !g.head.to_string().contains("opening not stated"),
+        "{}",
+        g.head
+    );
 }
 
 // (a) Entries: each payment's two sides are one entry citing its own two rows; the two same-day payments of different
@@ -425,6 +429,7 @@ fn every_fixture_exists() {
         "gl-split-payment.xlsx",
         "gl-two-split-payments.xlsx",
         "account-transactions.xlsx",
+        "account-transactions-sum-contradicts.xlsx",
     ] {
         assert!(Path::new(&fixture(name)).exists(), "{name}");
     }
@@ -488,4 +493,69 @@ fn two_split_payments_the_same_day_are_one_entry_of_six_lines() {
     );
     assert_eq!(entries(&g), [vec![8, 9, 16, 17, 18, 19]]);
     assert_eq!(one_sided(&g), Vec::<Value>::new(), "{}", g.head);
+}
+
+// The head's object for the one account whose name contains `name`.
+fn account_head(g: &Got, name: &str) -> Value {
+    g.head["accounts"]
+        .as_array()
+        .expect("the head lists its accounts")
+        .iter()
+        .find(|a| a["account"].as_str().is_some_and(|n| n.contains(name)))
+        .unwrap_or_else(|| panic!("no account {name} in the head: {}", g.head))
+        .clone()
+}
+
+fn says(a: &Value) -> Vec<String> {
+    a["says"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect()
+}
+
+// A Total that is a formula (a SUM, or the final Total pointing back at it with =E12) is not stated: the head says
+// "totals not stated" and labels the totals computed, and nothing in the head says they were checked or tied.
+#[test]
+fn account_transactions_formula_totals_are_not_stated_and_never_checked() {
+    let g = read("account-transactions.xlsx");
+    let a = account_head(&g, "Checking Account");
+    assert_eq!(a["totals"], "computed", "{a}");
+    assert!(says(&a).contains(&"totals not stated".to_owned()), "{a}");
+    // The closing check is about the Closing Balance, not the totals: leave it out, and nothing else may say tied or checked.
+    let mut totals_only = a.clone();
+    totals_only.as_object_mut().unwrap().remove("closing_check");
+    let text = totals_only.to_string();
+    assert!(!text.contains("\"totals\":\"stated\""), "{a}");
+    assert!(
+        !text.contains("checked") && !text.contains("tie"),
+        "totals must not read as checked or tied: {a}"
+    );
+    assert!(a.get("totals_check").is_none(), "{a}");
+}
+
+// The same words for General Ledger Detail's formula Total with no cached value.
+#[test]
+fn gl_formula_total_with_no_cache_says_totals_not_stated() {
+    let g = read("gl-formula-total-no-cache.xlsx");
+    head_says(&g, "totals not stated");
+    head_says(&g, "computed");
+    let a = account_head(&g, "Checking Account");
+    assert_eq!(a["totals"], "computed", "{a}");
+    assert!(says(&a).contains(&"totals not stated".to_owned()), "{a}");
+}
+
+// A SUM Total whose range contradicts the lines is still refused, naming the row, the account, the formula and the
+// rows the Total should cover (the lines are rows 9 to 11; the debit Total stops at row 10).
+#[test]
+fn a_sum_total_that_contradicts_the_lines_is_refused_with_the_rows_it_should_cover() {
+    let why = refused("account-transactions-sum-contradicts.xlsx");
+    assert!(names_row(&why, 12), "{why}");
+    assert!(
+        why.contains(
+            "Total for 090 - Checking Account is =SUM(F9:F10) but the account's lines are rows 9 to 11"
+        ),
+        "{why}"
+    );
 }

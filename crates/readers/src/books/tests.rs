@@ -2084,8 +2084,7 @@ fn account_transactions_check_every_total_and_closing_balance() {
     );
     refused(
         &planted(XERO_AT, "=SUM(F9:F13)", "=SUM(F9:F12)"),
-        "line 14: the Total row of 091 - Operating Account says its debits are =SUM(F9:F12), which is not what its \
-         lines add up to (1,250.00)",
+        "line 14: Total for 091 - Operating Account is =SUM(F9:F12) but the account's lines are rows 9 to 13",
     );
     refused(
         &planted(

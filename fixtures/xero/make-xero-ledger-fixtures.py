@@ -327,7 +327,7 @@ def text_date():
 # Account Transactions: one account, the columns Date, Contact, Description, Reference, Gross, Debit, Credit, Running
 # Balance, Related account; a Total row of SUM formulas, a typed Closing Balance, and a final Total that points back
 # at the Total row (=E<n>), all saved as 0.
-def account_transactions():
+def account_transactions(name="account-transactions.xlsx", debit_to=None):
     rows = [
         (1, ["Account Transactions"]),
         (2, ["Example Gardens Co. (US)"]),
@@ -350,17 +350,20 @@ def account_transactions():
                          ("f", f"((H{prev} + F{r}) - G{r})", 0), related]))
         prev, r = r, r + 1
     last = r - 1
-    rows.append((r, [f"Total {BANK}", None, None, None, ("f", f"SUM(E9:E{last})", 0), ("f", f"SUM(F9:F{last})", 0),
+    rows.append((r, [f"Total {BANK}", None, None, None, ("f", f"SUM(E9:E{last})", 0), ("f", f"SUM(F9:F{debit_to or last})", 0),
                      ("f", f"SUM(G9:G{last})", 0), ("f", f"H{last}", 0), None]))
     cd, cc = split(bal)
     rows.append((r + 1, ["Closing Balance", None, None, None, D(bal - 5000), cd, cc, ("f", f"H{last}", 0), None]))
     rows.append((r + 3, ["Total", None, None, None, ("f", f"E{r}", 0), ("f", f"F{r}", 0), ("f", f"G{r}", 0),
                          ("f", f"H{r}", 0), None]))
-    write("account-transactions.xlsx", rows)
-    print("account-transactions.xlsx", {"lines": list(range(9, last + 1)), "total": r, "closing": r + 1, "final": r + 3})
+    write(name, rows)
+    print(name, {"lines": list(range(9, last + 1)), "total": r, "closing": r + 1, "final": r + 3})
 
 
 for make in (all_row_kinds, formula_total_no_cache, one_sided, closing_disagrees, closing_formula, opening_not_stated,
              running_balance, identical_payments, split_payment,
              two_split_payments, text_date, account_transactions):
     make()
+
+# The same report with the debit Total hand-edited to stop a row short of the account's lines (rows 9 to 11).
+account_transactions("account-transactions-sum-contradicts.xlsx", debit_to=10)

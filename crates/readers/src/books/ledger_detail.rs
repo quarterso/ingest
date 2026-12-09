@@ -437,6 +437,9 @@ fn account_head(a: &Acct) -> Value {
     if a.closing != Fig::Stated {
         says.push("closing not stated");
     }
+    if a.totals_formula {
+        says.push("totals not stated");
+    }
     json!({"account": a.name, "opening": opening, "closing": closing, "closing_check": check,
         "totals": totals, "says": says})
 }
