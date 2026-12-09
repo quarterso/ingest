@@ -4,6 +4,9 @@ All notable changes to Quarter Ingest are recorded here. The format follows [Kee
 
 ## [Unreleased]
 
+- Cargo.lock: serde, serde_core and serde_derive move from 1.0.229, which was yanked, to 1.0.230. No code
+  change; cargo-deny refused the yanked versions.
+
 ## 0.3.9 (2026-12-07)
 
 ### Added
