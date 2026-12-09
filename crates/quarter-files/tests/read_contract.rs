@@ -264,12 +264,22 @@ fn the_head_line_lists_each_accounts_closing_balance() {
     assert_eq!(
         head["statements"],
         serde_json::json!([
-            {"account": "****2345", "currency": "USD", "closing_minor": 5_985_215,
+            {"account": "****2345", "currency": "USD", "opening_minor": 4_120_000, "closing_minor": 5_985_215,
                 "coverage": {"from": "2026-09-18", "through": "2026-09-18", "source": "BAI2 as-of date (02 record)"}},
-            {"account": "****1111", "currency": "USD", "closing_minor": 1_000_000,
+            {"account": "****1111", "currency": "USD", "opening_minor": 1_000_000, "closing_minor": 1_000_000,
                 "coverage": {"from": "2026-09-18", "through": "2026-09-18", "source": "BAI2 as-of date (02 record)"}}
         ])
     );
+    // camt.053 reports its OPBD balance; an OFX statement states no opening, so its entry says null.
+    for (name, want) in [
+        ("operating.camt053.xml", serde_json::json!(4_120_000)),
+        ("operating.ofx", Value::Null),
+    ] {
+        let (code, out, err) = run(&["read", "--schema-version", fixture(name).to_str().unwrap()]);
+        assert_eq!(code, 0, "{err}");
+        let head: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+        assert_eq!(head["statements"][0]["opening_minor"], want, "{name}");
+    }
     // A CSV has no statements line in its head.
     let (_, out, _) = run(&[
         "read",
