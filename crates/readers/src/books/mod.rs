@@ -15,6 +15,7 @@ pub use distribution::AccountTypes;
 
 mod aging;
 mod distribution;
+mod ledger_detail;
 mod quickbooks;
 #[cfg(test)]
 mod tests;
@@ -78,6 +79,7 @@ pub enum Report {
     ArAgingSummary,
     ApAgingSummary,
     AccountTransactions,
+    GeneralLedgerDetail,
 }
 
 impl Report {
@@ -91,6 +93,7 @@ impl Report {
             Report::ArAgingSummary => "ar_aging_summary",
             Report::ApAgingSummary => "ap_aging_summary",
             Report::AccountTransactions => "account_transactions",
+            Report::GeneralLedgerDetail => "general_ledger_detail",
         }
     }
 }
@@ -234,6 +237,9 @@ pub struct Book {
     // A ledger's opening balances and the day they stand at, the day before its period.
     pub openings: Vec<Opening>,
     pub opening_as_of: Option<Date>,
+    // What a Xero ledger export says of itself in the head line: its format, each account's stated and computed
+    // figures, and the lines whose other side is not in the file. None for every other report.
+    pub xero: Option<Value>,
     entries: Vec<Entry>,
 }
 
@@ -1285,6 +1291,7 @@ impl Reader<'_> {
             currency_note: None,
             openings: Vec::new(),
             opening_as_of: None,
+            xero: None,
             entries: Vec::new(),
         }
     }
@@ -1351,6 +1358,10 @@ impl Reader<'_> {
             }
             Report::AccountTransactions => {
                 self.account_transactions(all, &mut book)?;
+                return Ok(book);
+            }
+            Report::GeneralLedgerDetail => {
+                self.ledger_detail(all, &mut book)?;
                 return Ok(book);
             }
             Report::ArAgingSummary | Report::ApAgingSummary => {

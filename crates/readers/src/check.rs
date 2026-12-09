@@ -207,7 +207,9 @@ impl Kind {
             }
             Kind::BankCsv => csv::read(bytes, &COLUMNS).map(|s| s.lines.len()),
             Kind::Books => books::read(bytes, csv::CURRENCY).map(|b| match b.report {
-                books::Report::AccountTransactions => b.postings.len() + b.openings.len(),
+                books::Report::AccountTransactions | books::Report::GeneralLedgerDetail => {
+                    b.postings.len() + b.openings.len()
+                }
                 books::Report::TrialBalance => b.accounts.len(),
                 books::Report::ArAgingSummary | books::Report::ApAgingSummary => b.aging.len(),
                 _ => b.postings.len(),
@@ -542,6 +544,11 @@ fn said(book: &books::Book, out: &mut Value) {
     }
     if !book.notes.is_empty() {
         out["notes"] = book.notes.clone().into();
+    }
+    if let Some(head) = book.xero.as_ref().and_then(Value::as_object) {
+        for (k, v) in head {
+            out[k] = v.clone();
+        }
     }
     if book.postings.iter().any(|p| p.basis.is_some()) {
         let count = |b: &str| book.postings.iter().filter(|p| p.basis == Some(b)).count();

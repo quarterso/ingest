@@ -48,6 +48,14 @@ pub fn kind_of(bytes: &[u8], given: Option<Kind>, today: Date) -> Result<Kind, S
     {
         return Err(format!("read as a bank CSV, this file is refused: {why}"));
     }
+    // A books report that names its own row is refused with that reason, not a generic miss.
+    if books::names_a_report(bytes)
+        && let Err(why) = books::read(bytes, csv::CURRENCY)
+    {
+        return Err(format!(
+            "read as a books report, this file is refused: {why}"
+        ));
+    }
     Err("no reader reads this file whole; run `quarter-ingest check` to see every problem".into())
 }
 
@@ -346,6 +354,14 @@ fn book_lines(book: &books::Book) -> Read {
         ledger(book)
     };
     let mut summary = basis_counts(book);
+    if let Some(head) = book.xero.as_ref().and_then(Value::as_object) {
+        if summary.is_null() {
+            summary = json!({});
+        }
+        for (k, v) in head {
+            summary[k] = v.clone();
+        }
+    }
     if let Some(note) = &book.currency_note {
         if summary.is_null() {
             summary = json!({});
@@ -791,8 +807,16 @@ mod tests {
         let bytes = crate::bytes_of(&path).unwrap();
         let today = time::macros::date!(2026 - 12 - 02);
         let read = read_file(Kind::Books, &bytes, today, &[0; 32], &CsvArgs::default()).unwrap();
+        // The head also names the format and each account's stated and computed figures (see FORMATS.md).
+        let mut summary = read.summary;
+        assert_eq!(summary["format"], "xero-account-transactions");
+        assert_eq!(summary["accounts"].as_array().map(Vec::len), Some(5));
+        summary
+            .as_object_mut()
+            .unwrap()
+            .retain(|k, _| k != "format" && k != "accounts");
         assert_eq!(
-            read.summary,
+            summary,
             json!({"entries": {"paired": 8, "single": 4},
                 "currency": "amounts read as USD (the file names no currency)"})
         );

@@ -57,9 +57,50 @@ pub fn to_csv(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
     let sheet = zip
         .text(&target, &mut budget)
         .map_err(|e| format!("sheet {sheet_name:?}: {e}"))?;
-    let rows = sheet_rows(&sheet, &strings, &dates, date1904)
-        .map_err(|e| format!("sheet {sheet_name:?}: {e}"))?;
+    let named = |e: String| format!("sheet {sheet_name:?}: {e}");
+    // Xero's ledger exports are read with every formula written as its formula, whatever value it saved (or none):
+    // a formula is never a stated figure, so the ledger reader must be able to tell it from a typed number.
+    if sheet.contains("Related account") || strings.iter().any(|s| s == "Related account") {
+        let rows = sheet_rows_with(&sheet, &strings, &dates, date1904, true).map_err(named)?;
+        if xero_ledger_head(&rows) {
+            return Ok(Some(write_csv(&rows)));
+        }
+    }
+    let rows = sheet_rows(&sheet, &strings, &dates, date1904).map_err(named)?;
     Ok(Some(write_csv(&rows)))
+}
+
+/// The header rows of Xero's General Ledger Detail and Account Transactions reports, in order, lower case.
+const XERO_LEDGER_HEADS: [&[&str]; 2] = [
+    &[
+        "date",
+        "source",
+        "description",
+        "reference",
+        "debit",
+        "credit",
+        "running balance",
+        "related account",
+    ],
+    &[
+        "date",
+        "contact",
+        "description",
+        "reference",
+        "gross",
+        "debit",
+        "credit",
+        "running balance",
+        "related account",
+    ],
+];
+
+/// Whether one of the first rows is the exact header of a Xero ledger export.
+fn xero_ledger_head(rows: &Rows) -> bool {
+    rows.iter().take(12).any(|(_, cells)| {
+        let names: Vec<String> = cells.iter().map(|(_, t)| t.trim().to_lowercase()).collect();
+        XERO_LEDGER_HEADS.iter().any(|h| names == *h)
+    })
 }
 
 // --- the zip container ------------------------------------------------------------------------------------------
@@ -353,6 +394,17 @@ fn sheet_rows(
     dates: &[bool],
     date1904: bool,
 ) -> Result<Rows, String> {
+    sheet_rows_with(text, strings, dates, date1904, false)
+}
+
+// With `formulas`, a formula cell is written as =formula whether or not it saved a value.
+fn sheet_rows_with(
+    text: &str,
+    strings: &[String],
+    dates: &[bool],
+    date1904: bool,
+    formulas: bool,
+) -> Result<Rows, String> {
     let doc = xml(text)?;
     let Some(data) = doc.descendants().find(|n| is(*n, "sheetData")) else {
         return Ok(Vec::new());
@@ -385,7 +437,7 @@ fn sheet_rows(
                 ));
             }
             next_col = col + 1;
-            let value = cell_value(c, strings, dates, date1904)
+            let value = cell_value(c, strings, dates, date1904, formulas)
                 .map_err(|e| format!("cell {}: {e}", a1(col, r)))?;
             if !value.is_empty() {
                 cells.push((col, value));
@@ -401,7 +453,11 @@ fn cell_value(
     strings: &[String],
     dates: &[bool],
     date1904: bool,
+    formulas: bool,
 ) -> Result<String, String> {
+    if formulas && let Some(f) = c.children().find(|n| is(*n, "f")) {
+        return Ok(format!("={}", f.text().unwrap_or("").trim()));
+    }
     let cached = c.children().find(|n| is(*n, "v"));
     let v = cached.and_then(|n| n.text()).unwrap_or("");
     // A formula with no saved result (written by a script, never opened in Excel) would read as a silent blank.
