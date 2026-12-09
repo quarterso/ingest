@@ -209,13 +209,14 @@ fn read_bank_csv(bytes: &[u8], given: &CsvArgs) -> Result<Read, Error> {
     })
 }
 
-// A bank file's statement on the contract line: its account, currency and closing balance, and the days it covers as
+// A bank file's statement on the contract line: its account, currency, opening balance (null for OFX) and closing balance, and the days it covers as
 // the file states them (null when it states none).
 fn statement(a: &files::Account) -> Value {
     let coverage = a.coverage.map_or(Value::Null, |c| {
         json!({"from": c.from.to_string(), "through": c.through.to_string(), "source": c.source})
     });
-    json!({"account": a.account, "currency": a.currency, "closing_minor": a.closing_minor, "coverage": coverage})
+    json!({"account": a.account, "currency": a.currency, "opening_minor": a.opening_minor, "closing_minor": a.closing_minor,
+        "coverage": coverage})
 }
 
 // A bank CSV states no period. Its coverage is the first and last line's days, said to be from the lines; with
