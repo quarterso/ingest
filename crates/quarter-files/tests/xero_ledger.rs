@@ -521,18 +521,18 @@ fn says(a: &Value) -> Vec<String> {
 fn account_transactions_formula_totals_are_not_stated_and_never_checked() {
     let g = read("account-transactions.xlsx");
     let a = account_head(&g, "Checking Account");
-    assert_eq!(a["totals"], "computed", "{a}");
-    assert!(says(&a).contains(&"totals not stated".to_owned()), "{a}");
+    assert_eq!(a["totals"], "computed", "the account head for this check");
+    assert!(says(&a).contains(&"totals not stated".to_owned()), "the account head for this check");
     // The closing check is about the Closing Balance, not the totals: leave it out, and nothing else may say tied or checked.
     let mut totals_only = a.clone();
     totals_only.as_object_mut().unwrap().remove("closing_check");
     let text = totals_only.to_string();
-    assert!(!text.contains("\"totals\":\"stated\""), "{a}");
+    assert!(!text.contains("\"totals\":\"stated\""), "the account head for this check");
     assert!(
         !text.contains("checked") && !text.contains("tie"),
-        "totals must not read as checked or tied: {a}"
+        "totals must not read as checked or tied"
     );
-    assert!(a.get("totals_check").is_none(), "{a}");
+    assert!(a.get("totals_check").is_none(), "the account head for this check");
 }
 
 // The same words for General Ledger Detail's formula Total with no cached value.
@@ -542,8 +542,8 @@ fn gl_formula_total_with_no_cache_says_totals_not_stated() {
     head_says(&g, "totals not stated");
     head_says(&g, "computed");
     let a = account_head(&g, "Checking Account");
-    assert_eq!(a["totals"], "computed", "{a}");
-    assert!(says(&a).contains(&"totals not stated".to_owned()), "{a}");
+    assert_eq!(a["totals"], "computed", "the account head for this check");
+    assert!(says(&a).contains(&"totals not stated".to_owned()), "the account head for this check");
 }
 
 // A SUM Total whose range contradicts the lines is still refused, naming the row, the account, the formula and the
