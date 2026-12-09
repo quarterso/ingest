@@ -396,7 +396,7 @@ impl Reader {
             through: g.day,
             source: "BAI2 as-of date (02 record)",
         });
-        out.statement(&a.number, &a.currency, a.closing, coverage);
+        out.statement(&a.number, &a.currency, a.opening, a.closing, coverage);
         Ok(())
     }
 

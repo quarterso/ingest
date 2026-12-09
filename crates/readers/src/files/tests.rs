@@ -62,6 +62,20 @@ fn closing(f: &File) -> Vec<(String, String, Option<i64>)> {
         .collect()
 }
 
+fn opening(f: &File) -> Vec<Option<i64>> {
+    f.accounts.iter().map(|a| a.opening_minor).collect()
+}
+
+#[test]
+fn bai2_and_camt_report_the_opening_balance_and_ofx_none() {
+    // BAI2 type code 010, camt.053 OPBD; an OFX statement states no opening balance.
+    assert_eq!(opening(&ok(BAI2)), [Some(4_120_000), Some(1_000_000)]);
+    assert_eq!(opening(&ok(CAMT)), [Some(4_120_000)]);
+    assert_eq!(opening(&ok(CAMT_02)), [Some(1_000_000)]);
+    assert_eq!(opening(&ok(OFX)), [None]);
+    assert_eq!(opening(&ok(QFX)), [None]);
+}
+
 #[test]
 fn each_format_is_detected_and_csv_is_not() {
     let got: Vec<Option<Format>> = ALL.iter().map(|t| detect(t.as_bytes())).collect();

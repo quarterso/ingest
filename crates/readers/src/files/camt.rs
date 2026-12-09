@@ -497,7 +497,8 @@ impl Reader<'_, '_> {
             }),
             (true, ..) => return Err(self.at(stmt, "FrToDt does not give a period of two dates")),
         };
-        self.out.statement(number, &currency, closing, coverage);
+        self.out
+            .statement(number, &currency, opening, closing, coverage);
         Ok(())
     }
 }

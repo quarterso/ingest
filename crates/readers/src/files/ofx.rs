@@ -316,6 +316,6 @@ fn statement(rs: &Node, from: &str, out: &mut Out) -> Result<(), Error> {
             ));
         }
     };
-    out.statement(number, currency, closing, coverage);
+    out.statement(number, currency, None, closing, coverage);
     Ok(())
 }

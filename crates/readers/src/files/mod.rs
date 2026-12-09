@@ -49,6 +49,8 @@ pub struct Account {
     pub account: String,
     pub currency: String,
     pub closing_minor: Option<i64>,
+    // The balance the statement opens with: BAI2 type code 010, camt.053 OPBD. None for OFX, which states none.
+    pub opening_minor: Option<i64>,
     // The days the statement covers, as the file states them: OFX DTSTART and DTEND, camt.053 FrToDt, or BAI2's
     // as-of date (one day). None when the file states none. A statement with no lines in its coverage is a quiet
     // account; lines that stop before its end are a partial statement.
@@ -268,12 +270,14 @@ impl<'a> Out<'a> {
         &mut self,
         account: &str,
         currency: &str,
+        opening_minor: Option<i64>,
         closing_minor: Option<i64>,
         coverage: Option<Coverage>,
     ) {
         self.accounts.push(Account {
             account: shown(account),
             currency: currency.into(),
+            opening_minor,
             closing_minor,
             coverage,
         });
