@@ -109,13 +109,17 @@ class Ledger:
         self.map = {}  # a note of where each thing landed, printed when the generator runs
 
     def account(self, heading, opening, lines, closing="literal", total="cached0", running="zero",
-                text_date=None, opening_literal=True):
+                text_date=None, opening_shown="literal"):
         t = lambda f: ("f", f, None if total == "nocache" else 0)
         self.rows.append((self.r, [heading]))
         self.map[heading] = {"heading": self.r}
         self.r += 1
         dr, cr = split(opening)
         o = self.r
+        if opening_shown == "formula":  # the opening cells are formulas (saved as 0): not stated
+            dr, cr = ("f", f"SUM(E{o}:E{o})", 0), ("f", f"SUM(F{o}:F{o})", 0)
+        elif opening_shown == "empty":  # the opening cells are blank: not stated
+            dr = cr = None
         self.rows.append((o, ["Opening Balance", None, None, None, dr, cr,
                               ("f", f"(E{o} - F{o})", 0 if running != "correct" else opening), None]))
         self.map[heading]["opening"] = o
@@ -243,6 +247,16 @@ def closing_formula():
     g.finish("gl-closing-formula.xlsx")
 
 
+# (i) Opening Balance cells that are not typed numbers: the bank account's are blank, the sales account's are formulas
+# (saved as 0). Neither gives an opening_balance_line, and the head says "opening not stated". The Closing Balances are
+# typed and the lines are the same as (e)'s, so the file reads and nothing is checked against a made-up opening.
+def opening_not_stated():
+    g = Ledger()
+    g.account(BANK, 1000, [(d(4), "Receive Money", "Market stall takings", "MS-1", 200, SALES)], opening_shown="empty")
+    g.account(SALES, 0, [(d(4), "Receive Money", "Market stall takings", "MS-1", -200, BANK)], opening_shown="formula")
+    g.finish("gl-opening-not-stated.xlsx")
+
+
 # (f) Running Balance cells are formulas whose saved values disagree with the lines (stale), and the same file with
 # correct saved values: the records are the same, because the column is never read.
 def running_balance():
@@ -270,6 +284,36 @@ def identical_payments():
         (d(11), RP, "Payment: Cove Bakery", "Cove order B", -125, BANK),
     ])
     g.finish("gl-identical-payments.xlsx")
+
+
+# (j) A split payment: one bank line of 100.00 against two receivable lines of 60.00 and 40.00 (same day, same source,
+# each naming the other side). After one-to-one pairing the leftovers net to zero: ONE entry of three lines, nothing
+# one-sided. Standalone.
+def split_payment():
+    g = Ledger()
+    g.account(BANK, 1000, [(d(13), RP, "Payment: Dune Framers", "INV-9301", 100, AR)])
+    g.account(AR, 500, [
+        (d(13), RP, "Payment: Dune Framers", "Dune order, part 1", -60, BANK),
+        (d(13), RP, "Payment: Dune Framers", "Dune order, part 2", -40, BANK),
+    ])
+    g.finish("gl-split-payment.xlsx")
+
+
+# (k) Two split payments the same day between the same accounts: 100 against 60 + 40, and 50 against 30 + 20. The
+# leftovers of the group net to zero: ONE entry of six lines, six records, nothing one-sided. Standalone.
+def two_split_payments():
+    g = Ledger()
+    g.account(BANK, 1000, [
+        (d(13), RP, "Payment: Dune Framers", "INV-9301", 100, AR),
+        (d(13), RP, "Payment: Dune Framers", "INV-9302", 50, AR),
+    ])
+    g.account(AR, 500, [
+        (d(13), RP, "Payment: Dune Framers", "Dune order, part 1", -60, BANK),
+        (d(13), RP, "Payment: Dune Framers", "Dune order, part 2", -40, BANK),
+        (d(13), RP, "Payment: Dune Framers", "Dune order, part 3", -30, BANK),
+        (d(13), RP, "Payment: Dune Framers", "Dune order, part 4", -20, BANK),
+    ])
+    g.finish("gl-two-split-payments.xlsx")
 
 
 # (h) A text date in a transaction row ("07 Nov 2026" typed as text, not a day number): refused as before.
@@ -316,6 +360,7 @@ def account_transactions():
     print("account-transactions.xlsx", {"lines": list(range(9, last + 1)), "total": r, "closing": r + 1, "final": r + 3})
 
 
-for make in (all_row_kinds, formula_total_no_cache, one_sided, closing_disagrees, closing_formula, running_balance,
-             identical_payments, text_date, account_transactions):
+for make in (all_row_kinds, formula_total_no_cache, one_sided, closing_disagrees, closing_formula, opening_not_stated,
+             running_balance, identical_payments, split_payment,
+             two_split_payments, text_date, account_transactions):
     make()

@@ -40,11 +40,12 @@ fn run(name: &str) -> Read {
     }
 }
 
-// The head line, and the ledger_line records (the only record kind a summary row may never become). Anything else on
-// the file may only be an opening_balance_line.
+// The head line, the ledger_line records, and the opening_balance_line records (one per account whose Opening Balance
+// cell is a typed number). Total, Net movement and Closing Balance rows are never records of either kind.
 struct Got {
     head: Value,
     lines: Vec<Value>,
+    openings: Vec<Value>,
 }
 
 fn read(name: &str) -> Got {
@@ -52,16 +53,55 @@ fn read(name: &str) -> Got {
     assert_eq!(r.code, 0, "{name}: {}", r.stderr);
     let mut all = r.stdout.lines();
     let head: Value = serde_json::from_str(all.next().expect("a head line")).unwrap();
-    let mut lines = Vec::new();
+    let (mut lines, mut openings) = (Vec::new(), Vec::new());
     for l in all {
         let v: Value = serde_json::from_str(l).unwrap();
         match v["record"]["type"].as_str() {
             Some("ledger_line") => lines.push(v),
-            Some("opening_balance_line") => {}
+            Some("opening_balance_line") => openings.push(v),
             other => panic!("{name}: a record of kind {other:?}: {v}"),
         }
     }
-    Got { head, lines }
+    Got {
+        head,
+        lines,
+        openings,
+    }
+}
+
+// The rows of each entry, as groups: every ledger line says which entry it belongs to, and a group is sorted by row.
+fn entries(g: &Got) -> Vec<Vec<u64>> {
+    let mut by: std::collections::BTreeMap<String, Vec<u64>> = Default::default();
+    for v in &g.lines {
+        let id = v["record"]["entry"].to_string();
+        by.entry(id).or_default().push(v["line"].as_u64().unwrap());
+    }
+    let mut groups: Vec<Vec<u64>> = by.into_values().collect();
+    groups.iter_mut().for_each(|r| r.sort());
+    groups.sort();
+    groups
+}
+
+// (row, account, balance_minor) of each opening_balance_line, each standing the day before the period (2026-10-31).
+fn expect_openings(g: &Got, want: &[(u64, &str, i64)]) {
+    let got: Vec<(u64, String, i64)> = g
+        .openings
+        .iter()
+        .map(|v| {
+            assert_eq!(v["record"]["as_of"], "2026-10-31", "{v}");
+            assert_eq!(v["record"]["currency"], "USD", "{v}");
+            (
+                v["line"].as_u64().unwrap(),
+                v["record"]["account"].as_str().unwrap().to_owned(),
+                v["record"]["balance_minor"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(got.len(), want.len(), "{got:#?}");
+    for (g, w) in got.iter().zip(want) {
+        assert!(g.1.contains(w.1), "{g:?} is not {w:?}");
+        assert_eq!((g.0, g.2), (w.0, w.2), "{got:#?}");
+    }
 }
 
 // (row, account, day, amount_minor) of each ledger line, in row order.
@@ -191,13 +231,40 @@ fn two_same_day_payments_of_different_amounts_stay_four_records() {
     assert_eq!(one_sided(&g).len(), 0, "{}", g.head);
 }
 
-// (a) The opening is stated (a typed number) for each account and so is its closing.
+// (a) Every Opening Balance is a typed number: an opening_balance_line each (debits positive), the account's own
+// row, and the head never says an opening is not stated. Total, Net movement and Closing Balance give none.
 #[test]
-fn typed_openings_and_closings_are_stated() {
+fn typed_openings_are_records_and_stated() {
     let g = read("gl-all-row-kinds.xlsx");
-    let text = g.head.to_string();
-    assert!(text.contains("stated"), "{text}");
-    assert!(!text.contains("not stated"), "{text}");
+    expect_openings(
+        &g,
+        &[
+            (7, "Checking Account", 1_000_000),
+            (17, "Accounts Receivable", 200_000),
+            (27, "Historical Adjustment", -90_000),
+            (34, "Sales Tax", -10_000),
+            (41, "Studio Sales", 0),
+            (49, "Rent", 0),
+        ],
+    );
+    assert!(!g.head.to_string().contains("not stated"), "{}", g.head);
+}
+
+// (a) Entries: each payment's two sides are one entry citing its own two rows; the two same-day payments of different
+// amounts pair by amount; the invoice (receivable, tax and two alike revenue lines) is ONE entry of four rows.
+#[test]
+fn entries_pair_payments_and_the_invoice_is_one() {
+    let g = read("gl-all-row-kinds.xlsx");
+    assert_eq!(
+        entries(&g),
+        [
+            vec![8, 18],
+            vec![9, 50],
+            vec![10, 19],
+            vec![11, 20],
+            vec![21, 35, 42, 43]
+        ]
+    );
 }
 
 // (b) A formula Total with no cached value is not evidence: the totals are Ingest's own, labelled computed.
@@ -240,6 +307,8 @@ fn a_one_sided_payment_is_a_record_and_listed_in_the_head() {
     assert_eq!(one[0]["source"], "Receivable Payment");
     assert_eq!(one[0]["date"], "2026-11-06");
     head_says(&g, "the other side of this transaction is not in the file");
+    // The one-sided line is its own entry; the rent payment's two sides are one.
+    assert_eq!(entries(&g), [vec![8], vec![9, 16]]);
 }
 
 // (d) A literal Closing Balance that is not opening + debits - credits: the file is refused, naming its row.
@@ -287,7 +356,7 @@ fn a_stale_running_balance_changes_no_answer() {
 }
 
 // (g) Two identical same-day payments (same date, source, accounts and amount, different References): grouping a
-// transaction's lines never merges or drops one. Four records, each citing its own row, each its own (entry, row);
+// transaction's lines never merges or drops one. Four records, each citing its own row, in two distinct entries;
 // the whole balances, so no refusal and nothing is one-sided.
 #[test]
 fn two_identical_same_day_payments_stay_four_records() {
@@ -301,19 +370,9 @@ fn two_identical_same_day_payments_stay_four_records() {
             (17, "Accounts Receivable", "2026-11-11", -12_500),
         ],
     );
-    let mut keys: Vec<(String, u64)> = g
-        .lines
-        .iter()
-        .map(|v| {
-            (
-                v["record"]["entry"].to_string(),
-                v["line"].as_u64().unwrap(),
-            )
-        })
-        .collect();
-    keys.sort();
-    keys.dedup();
-    assert_eq!(keys.len(), 4, "{keys:?}");
+    // Pairing is one to one, identical candidates in row order: exactly two entries, each one bank row and one receivable
+    // row, never one entry of four.
+    assert_eq!(entries(&g), [vec![8, 16], vec![9, 17]]);
     assert_eq!(one_sided(&g), Vec::<Value>::new(), "{}", g.head);
     assert!(
         !g.head.to_string().contains("not in the file"),
@@ -344,6 +403,7 @@ fn an_account_transactions_report_reads_its_lines_and_names_its_format() {
             (11, "Checking Account", "2026-11-18", 15_000),
         ],
     );
+    expect_openings(&g, &[(8, "Checking Account", 500_000)]);
 }
 
 // Every fixture the tests above read is committed next to its generator.
@@ -359,8 +419,71 @@ fn every_fixture_exists() {
         "gl-running-balance-correct.xlsx",
         "gl-identical-payments.xlsx",
         "gl-text-date.xlsx",
+        "gl-opening-not-stated.xlsx",
+        "gl-split-payment.xlsx",
+        "gl-two-split-payments.xlsx",
         "account-transactions.xlsx",
     ] {
         assert!(Path::new(&fixture(name)).exists(), "{name}");
     }
+}
+
+// An Opening Balance whose cells are blank (bank) or formulas (sales) is not stated: no opening_balance_line for it,
+// and the head says so. The file still reads (its closing is typed but is not checked against a made-up opening).
+#[test]
+fn a_blank_or_formula_opening_is_not_stated_and_not_a_record() {
+    let g = read("gl-opening-not-stated.xlsx");
+    head_says(&g, "opening not stated");
+    expect_openings(&g, &[]);
+    expect(
+        &g,
+        &[
+            (8, "Checking Account", "2026-11-04", 20_000),
+            (15, "Studio Sales", "2026-11-04", -20_000),
+        ],
+    );
+    assert_eq!(entries(&g), [vec![8, 15]]);
+}
+
+// A split payment: a bank line of 100.00 against receivable lines of 60.00 and 40.00 (same day, same source, each
+// naming the other side). The leftovers net to zero: ONE entry of three lines, three records each citing its row,
+// nothing one-sided.
+#[test]
+fn a_split_payment_is_one_entry_of_three_lines() {
+    let g = read("gl-split-payment.xlsx");
+    expect(
+        &g,
+        &[
+            (8, "Checking Account", "2026-11-13", 10_000),
+            (15, "Accounts Receivable", "2026-11-13", -6_000),
+            (16, "Accounts Receivable", "2026-11-13", -4_000),
+        ],
+    );
+    assert_eq!(entries(&g), [vec![8, 15, 16]]);
+    assert_eq!(one_sided(&g), Vec::<Value>::new(), "{}", g.head);
+    assert!(
+        !g.head.to_string().contains("not in the file"),
+        "{}",
+        g.head
+    );
+}
+
+// Two split payments the same day between the same accounts (100 against 60 + 40, 50 against 30 + 20): one entry of
+// six lines, six records each citing its own row, nothing one-sided, the balance check passes.
+#[test]
+fn two_split_payments_the_same_day_are_one_entry_of_six_lines() {
+    let g = read("gl-two-split-payments.xlsx");
+    expect(
+        &g,
+        &[
+            (8, "Checking Account", "2026-11-13", 10_000),
+            (9, "Checking Account", "2026-11-13", 5_000),
+            (16, "Accounts Receivable", "2026-11-13", -6_000),
+            (17, "Accounts Receivable", "2026-11-13", -4_000),
+            (18, "Accounts Receivable", "2026-11-13", -3_000),
+            (19, "Accounts Receivable", "2026-11-13", -2_000),
+        ],
+    );
+    assert_eq!(entries(&g), [vec![8, 9, 16, 17, 18, 19]]);
+    assert_eq!(one_sided(&g), Vec::<Value>::new(), "{}", g.head);
 }
