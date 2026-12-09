@@ -17,3 +17,22 @@ No figure or name from the Xero demo company appears here or in any fixture: the
    accounts on its other side), never by Reference alone, and keeps every line, alike or not. The header's one-sided
    note lists only lines that still have no counterpart after that pairing, and its wording says the file does not
    show the other side ("the other side of this transaction is not in the file"), without guessing why.
+2. Entries (PM, 2026-12-09). Lines group by date, source and Related account for the whole-group balance check; inside
+   a group, a line in account A naming B pairs one to one with a line in B naming A for the opposite amount, and each
+   pair is one entry (`pair-A-B`, its two rows). Identical candidates pair in row order: the pairs are
+   indistinguishable, so every figure and every duplicate check comes out the same, and each entry cites its own rows.
+   A line naming several accounts (an invoice with tax) is one entry with the lines that name it back (`txn-A`).
+   Reason: two payments on one day between the same accounts must stay two payments downstream; grouping never
+   merges lines, every line stays its own record citing its own row.
+3. Leftovers (PM, 2026-12-09). After one-to-one pairing, a group's leftover lines that net to zero are one entry
+   (`txn-A`): a payment applied to two invoices, or two split payments on one day between the same accounts, since the
+   file cannot tell which lines belong to which payment. No amount is merged or lost: every line is still its own
+   record. Only leftovers that do not net to zero are one-sided, each its own entry (`row-A`), listed in the head.
+4. Opening (PM, 2026-12-09), a deliberate change from the spec's literal "none of them becomes a record": an account
+   whose Opening Balance cell is a literal value gives an `opening_balance_line` record, exactly as the Xero Account
+   Transactions CSV reader does, so Proofs' tie-out, schedule and aging read a Xero ledger's opening the same way. A
+   formula or blank opening gives no record and the head says "opening not stated". Total, Net movement and Closing
+   Balance stay structure only.
+5. Formulas are never evidence. In a workbook whose header is one of the two Xero ledger headers, every formula cell
+   reads as not stated, whatever value it saved or none; the closing check runs only on a literal Closing Balance, and
+   totals Ingest adds from the lines are labelled computed. The Running Balance column is never read.

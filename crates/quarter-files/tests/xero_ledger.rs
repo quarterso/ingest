@@ -71,13 +71,15 @@ fn read(name: &str) -> Got {
 
 // The rows of each entry, as groups: every ledger line says which entry it belongs to, and a group is sorted by row.
 fn entries(g: &Got) -> Vec<Vec<u64>> {
-    let mut by: std::collections::BTreeMap<String, Vec<u64>> = Default::default();
+    let mut by = std::collections::BTreeMap::<String, Vec<u64>>::new();
     for v in &g.lines {
         let id = v["record"]["entry"].to_string();
         by.entry(id).or_default().push(v["line"].as_u64().unwrap());
     }
     let mut groups: Vec<Vec<u64>> = by.into_values().collect();
-    groups.iter_mut().for_each(|r| r.sort());
+    for r in &mut groups {
+        r.sort_unstable();
+    }
     groups.sort();
     groups
 }
