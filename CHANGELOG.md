@@ -4,6 +4,8 @@ All notable changes to Quarter Ingest are recorded here. The format follows [Kee
 
 ## [Unreleased]
 
+## 0.3.10 (2026-12-09)
+
 ### Added
 
 - **The head line reports each statement's opening balance.** Each `statements` entry now carries `opening_minor`: the BAI2 type code 010 balance, or the camt.053 `OPBD` balance, in minor units. An OFX statement states none, so its entry says `null`. The readers already read it to check that the opening plus the entries equals the closing; now it is reported, so a program can chain daily or weekly statements by their balances. The record contract (`quarter-files-read/1`), `schema_version` and `schema_sha256` do not move: the field is in the head line, not in a record.
