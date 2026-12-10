@@ -27,7 +27,7 @@ Sample counts were measured on 2026-12-01 against an earlier build of these read
 | books | QuickBooks Online A/P aging summary (CSV), Xero accounts payable aging summary (.xlsx) | **Real** (QuickBooks sample company, Xero US demo company), read locally; invented fixtures in the same layouts | Both read as `payable_aging_line`; every total row checked |
 | vendors | Vendor lists | Ours | Ours read |
 
-Xero ledger exports (`xero-general-ledger-detail`, `xero-account-transactions`), what the head line (`read --schema-version`, and `check`) says beside the records. Both are detected by their own header row, and every record cites its sheet row.
+Xero ledger exports (`xero-general-ledger-detail`, `xero-account-transactions`), what the head line (`read --schema-version`, `check`, and the MCP `read_file` result's `head`, which is the same head line without its contract fields and masked as records are) says beside the records. Both are detected by their own header row, and every record cites its sheet row.
 
 - `format`: the format's name.
 - `accounts`: one object per account, in file order: `opening` (`stated` or `not stated`; a formula, blank or missing opening is not stated and its closing is not checked), `closing` (`stated` or `not stated`), `closing_check` (`ties`, or `not run`), `totals` (`stated` when the Total row is typed, `computed` when it is a formula and Ingest worked the total out from the lines), and `says`, the plain words `opening not stated`, `closing not stated` and `totals not stated` (the Total row is a formula) where they apply.

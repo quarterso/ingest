@@ -147,6 +147,22 @@ pub struct Read {
     pub summary: Value,
 }
 
+// What a read says beside its records: a bank file's statements, and the summary (a Xero ledger's format, accounts,
+// one_sided and merged; how entries were paired; how the currency was read; a bank CSV's coverage). The CLI prints it
+// after the contract on its head line and MCP read_file returns it masked as "head": one function, so they cannot drift.
+pub fn head(got: &Read) -> Value {
+    let mut head = json!({});
+    if !got.statements.is_empty() {
+        head["statements"] = got.statements.clone().into();
+    }
+    if let Some(summary) = got.summary.as_object() {
+        for (k, v) in summary {
+            head[k] = v.clone();
+        }
+    }
+    head
+}
+
 // Each record with its line; a ledger line cites the first row of its entry that posts to its account.
 pub fn records(kind: Kind, bytes: &[u8], today: Date, key: &[u8; 32]) -> Result<Vec<Value>, Error> {
     read_file(kind, bytes, today, key, &CsvArgs::default()).map(|r| r.lines)

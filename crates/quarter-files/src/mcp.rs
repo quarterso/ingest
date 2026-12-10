@@ -68,7 +68,7 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "required": ["path"], "properties": {
              "path": {"type": "string", "description": "The file, relative to the shared folder."}, "as": kind}},
          "annotations": {"readOnlyHint": true, "openWorldHint": false}},
-        {"name": "read_file", "description": "Read a finance export into records of one shape, each citing the line it came from; long digit runs, card numbers and email addresses are masked; names are not.",
+        {"name": "read_file", "description": "Read a finance export into records of one shape, each citing the line it came from; long digit runs, card numbers and email addresses are masked; names are not. A head beside the records says what the file states about itself: its format, each account's opening, closing and totals, one-sided and merged rows, and a bank file's statements.",
          "inputSchema": {"type": "object", "required": ["path"], "properties": {
              "path": {"type": "string", "description": "The file, relative to the shared folder."}, "as": kind,
              "offset": {"type": "integer", "minimum": 0, "description": "Records to skip."},
@@ -191,8 +191,16 @@ impl Server {
     fn read(&self, args: &Value) -> Result<Value, String> {
         let (path, bytes, given) = self.file(args)?;
         let kind = read::kind_of(&bytes, given, self.today)?;
-        let all = read::records(kind, &bytes, self.today, &self.key)
-            .map_err(|e| crate::workbook_noun(&path, e.to_string()))?;
+        let got = read::read_file(
+            kind,
+            &bytes,
+            self.today,
+            &self.key,
+            &read::CsvArgs::default(),
+        )
+        .map_err(|e| crate::workbook_noun(&path, e.to_string()))?;
+        let head = masked_head(&got);
+        let all = got.lines;
         let offset = usize::try_from(args["offset"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX);
         let limit = usize::try_from(
             args["limit"]
@@ -205,9 +213,16 @@ impl Server {
         records.iter_mut().for_each(read::masked);
         Ok(
             json!({"path": self.shown(&path), "kind": kind.name(), "total": all.len(), "offset": offset,
-                  "records": records, "more": offset.saturating_add(limit) < all.len()}),
+                  "head": head, "records": records, "more": offset.saturating_add(limit) < all.len()}),
         )
     }
+}
+
+// The CLI's head line without its contract fields, masked as records are.
+fn masked_head(got: &read::Read) -> Value {
+    let mut head = read::head(got);
+    read::masked(&mut head);
+    head
 }
 
 #[cfg(test)]
@@ -281,6 +296,137 @@ mod tests {
         for rec in out["records"].as_array().unwrap() {
             assert!(rec["line"].as_u64().is_some_and(|n| n > 0), "{rec}");
         }
+    }
+
+    // read_file's head, from the MCP call path. Assert messages name the fixture, never the head (CodeQL).
+    fn head(path: &str) -> Value {
+        let r = call(&server(), "read_file", &json!({"path": path}));
+        assert_eq!(r["isError"], false, "{path} reads");
+        r["structuredContent"]["head"].clone()
+    }
+
+    fn says(head: &Value) -> Vec<String> {
+        head["accounts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|a| a["says"].as_array().cloned().unwrap_or_default())
+            .filter_map(|s| s.as_str().map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn a_one_sided_payment_is_listed_in_the_head_with_its_note() {
+        let h = head("xero/gl-one-sided-payment.xlsx");
+        assert_eq!(h["format"], "xero-general-ledger-detail");
+        let one = h["one_sided"].as_array().unwrap();
+        assert_eq!(one.len(), 1, "one one-sided group");
+        assert_eq!(one[0]["rows"], json!([8]));
+        assert_eq!(
+            one[0]["note"],
+            "the other side of this transaction is not in the file"
+        );
+        for k in ["account", "source", "date", "related"] {
+            assert!(one[0][k].is_string(), "one_sided names its {k}");
+        }
+    }
+
+    #[test]
+    fn merged_invoices_are_listed_in_the_head_with_their_rows() {
+        let h = head("xero/gl-two-invoices-shared-tax-reference.xlsx");
+        let merged = h["merged"].as_array().unwrap();
+        assert_eq!(merged.len(), 1, "one merged group");
+        assert_eq!(merged[0]["rows"], json!([8, 9, 16, 17, 24, 25]));
+        for k in ["note", "source", "date"] {
+            assert!(merged[0][k].is_string(), "merged names its {k}");
+        }
+    }
+
+    #[test]
+    fn an_opening_not_stated_is_said_in_the_head() {
+        let h = head("xero/gl-opening-not-stated.xlsx");
+        assert!(
+            says(&h).iter().any(|s| s == "opening not stated"),
+            "an account says opening not stated"
+        );
+        let a = &h["accounts"][0];
+        for k in ["opening", "closing", "closing_check", "totals"] {
+            assert!(a[k].is_string(), "an account head gives {k}");
+        }
+    }
+
+    // Files with nothing to warn of: the head is there and says nothing is wrong, and the records are what read gives
+    // (records unchanged), masked as before.
+    #[test]
+    fn a_clean_ledger_and_bank_files_carry_a_quiet_head_and_unchanged_records() {
+        let s = server();
+        for path in [
+            "books/quickbooks-general-ledger.csv",
+            "bankfiles/variants/csv-month-first.csv",
+            "bankfiles/operating.bai",
+            "bankfiles/operating.ofx",
+        ] {
+            let r = call(&s, "read_file", &json!({"path": path, "limit": 1000}));
+            assert_eq!(r["isError"], false, "{path} reads");
+            let out = &r["structuredContent"];
+            let h = &out["head"];
+            assert!(h.is_object(), "{path} has a head");
+            assert!(
+                h["one_sided"].as_array().is_none_or(Vec::is_empty),
+                "{path}: no one-sided rows"
+            );
+            assert!(
+                h["merged"].as_array().is_none_or(Vec::is_empty),
+                "{path}: no merged rows"
+            );
+            assert!(
+                !h.to_string().contains("not stated"),
+                "{path}: nothing not stated"
+            );
+            let bytes = crate::bytes_of(&s.root.join(path)).unwrap();
+            let kind = crate::read::kind_of(&bytes, None, s.today).unwrap();
+            let mut want = crate::read::records(kind, &bytes, s.today, &s.key).unwrap();
+            want.iter_mut().for_each(crate::read::masked);
+            assert!(out["records"] == json!(want), "{path}: records unchanged");
+        }
+    }
+
+    #[test]
+    fn check_file_answers_as_check_does_and_carries_no_head() {
+        let s = server();
+        let r = call(
+            &s,
+            "check_file",
+            &json!({"path": "bankfiles/operating.bai"}),
+        );
+        let out = &r["structuredContent"];
+        let bytes = crate::bytes_of(&s.root.join("bankfiles/operating.bai")).unwrap();
+        let mut want = crate::read::checked(&bytes, None, s.today);
+        crate::read::masked(&mut want);
+        want["path"] = "bankfiles/operating.bai".into();
+        assert!(*out == want, "check_file unchanged");
+        assert!(out.get("head").is_none(), "check_file has no head");
+    }
+
+    #[test]
+    fn a_full_account_number_is_masked_in_the_head() {
+        // operating.bai's 03 record names account 7730012345.
+        let h = head("bankfiles/operating.bai");
+        assert_eq!(h["statements"][0]["account"], "****2345");
+        assert!(
+            !h.to_string().contains("7730012345"),
+            "no full account number in the head"
+        );
+        // Whatever a reader leaves whole in a head, read_file masks as it masks records.
+        let got = crate::read::Read {
+            lines: Vec::new(),
+            statements: vec![json!({"account": "123456789012", "currency": "USD"})],
+            summary: json!({"one_sided": [{"rows": [8], "account": "Checking 99887766554"}]}),
+        };
+        let h = super::masked_head(&got);
+        assert_eq!(h["statements"][0]["account"], "****9012");
+        assert_eq!(h["one_sided"][0]["account"], "Checking ****6554");
+        assert_eq!(h["one_sided"][0]["rows"], json!([8]));
     }
 
     #[test]

@@ -4,6 +4,10 @@ All notable changes to Quarter Ingest are recorded here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **MCP `read_file` returns the head line beside its records.** A new `head` object is the `read --schema-version` head line without its contract fields: a Xero ledger's `format`, each account's `opening`, `closing`, `closing_check`, `totals` and `says` (such as `opening not stated`), `one_sided` and `merged` rows, how entries were paired, how the currency was read, a bank file's `statements` and a bank CSV's `coverage`. One function builds it for both, and it is masked as records are. Before, an assistant got the rows with these warnings left out. Records, paging and `check_file` are unchanged, and the record contract (`quarter-files-read/1`), `schema_version` and `schema_sha256` do not move.
+
 ## 0.3.11 (2026-12-09)
 
 ### Added
