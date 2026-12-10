@@ -130,12 +130,9 @@ fn print_read(file: &Path, found: Kind, got: read::Read, schema_version: bool, m
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
     if schema_version {
         let mut head = read::contract();
-        if !got.statements.is_empty() {
-            head["statements"] = got.statements.into();
-        }
-        if let Some(summary) = got.summary.as_object() {
-            for (k, v) in summary {
-                head[k] = v.clone();
+        if let serde_json::Value::Object(said) = read::head(&got) {
+            for (k, v) in said {
+                head[k] = v;
             }
         }
         println!("{head}");
