@@ -51,6 +51,18 @@ const ACCOUNT_TRANSACTIONS: &[&str] = &[
     "related account",
 ];
 
+// Xero's General Ledger Detail report, known by its title and its exact header.
+const LEDGER_DETAIL: &[&str] = &[
+    "date",
+    "source",
+    "description",
+    "reference",
+    "debit",
+    "credit",
+    "running balance",
+    "related account",
+];
+
 fn detect(h: &Head) -> Option<Report> {
     let filled = h
         .cells
@@ -59,6 +71,9 @@ fn detect(h: &Head) -> Option<Report> {
         .map_or(0, |i| i + 1);
     if h.title.contains("account transactions") && h.cells[..filled] == *ACCOUNT_TRANSACTIONS {
         return Some(Report::AccountTransactions);
+    }
+    if h.title.contains("general ledger detail") && h.cells[..filled] == *LEDGER_DETAIL {
+        return Some(Report::GeneralLedgerDetail);
     }
     if super::aging::xero(h) {
         return Some(Report::ArAgingSummary);

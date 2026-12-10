@@ -110,6 +110,21 @@ pub fn bytes_of(path: &Path) -> std::io::Result<Vec<u8>> {
     }
 }
 
+// A refusal of a workbook says "file", not "CSV file": the workbook is read as the CSV it would save as, but the person
+// gave an .xlsx. A refusal of a CSV keeps its wording.
+pub fn workbook_noun(path: &Path, why: String) -> String {
+    let mut head = [0u8; 4];
+    let xlsx = std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok()
+        && head == *b"PK";
+    if xlsx {
+        why.replacen("refusing this CSV file: ", "refusing this file: ", 1)
+    } else {
+        why
+    }
+}
+
 // The contract first, when asked, then the records: a file that is refused prints nothing on stdout.
 fn print_read(file: &Path, found: Kind, got: read::Read, schema_version: bool, mask: bool) {
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
@@ -217,6 +232,7 @@ fn run(cli: Cli) -> Result<(), String> {
             key,
         } => {
             let bytes = bytes_of(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let noun = |why: String| workbook_noun(&file, why);
             if let Some(list) = accounts {
                 if !matches!(kind(&k), None | Some(Kind::Books)) || csv.given() {
                     return Err("--accounts reads a QuickBooks general ledger, as books".into());
@@ -230,7 +246,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     && readers::books::names_a_report(&bytes)
             }) {
                 let got = read::read_books_in(&bytes, &c.to_ascii_uppercase())
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| noun(e.to_string()))?;
                 print_read(&file, Kind::Books, got, schema_version, mask);
                 return Ok(());
             }
@@ -244,10 +260,10 @@ fn run(cli: Cli) -> Result<(), String> {
                     ));
                 }
             };
-            let found = read::kind_of(&bytes, given, today)?;
+            let found = read::kind_of(&bytes, given, today).map_err(noun)?;
             let key = key_for(found, &key)?;
-            let got =
-                read::read_file(found, &bytes, today, &key, &csv).map_err(|e| e.to_string())?;
+            let got = read::read_file(found, &bytes, today, &key, &csv)
+                .map_err(|e| noun(e.to_string()))?;
             print_read(&file, found, got, schema_version, mask);
             Ok(())
         }

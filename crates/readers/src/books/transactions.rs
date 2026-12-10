@@ -22,6 +22,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use serde_json::json;
 use time::Date;
 
 use super::aging::{letters, referenced, summed};
@@ -61,22 +62,49 @@ struct Part {
     credits: i64,
     zero: Vec<usize>,
     total: Option<usize>,
+    // What the account states, and what it leaves to a formula (a formula is never a stated figure).
+    open_formula: bool,
+    totals_formula: bool,
+    closing: Fig,
+}
+
+// An account's Closing Balance row: absent, a formula (not stated), or a typed number the lines were checked against.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Fig {
+    Absent,
+    Formula,
+    Stated,
 }
 
 // "090 - Checking Account" names the account Checking Account; None for any other text.
-fn heading(text: &str) -> Option<String> {
+pub(super) fn heading(text: &str) -> Option<String> {
     let (code, name) = text.split_once(" - ")?;
     (!code.is_empty() && !code.contains(' ') && !name.trim().is_empty())
         .then(|| name.trim().to_owned())
 }
 
+pub(super) const NO_CODE: &str = "this row has only a first cell and is no total or balance: it looks like an account heading that lacks its code (an account heading reads \"code - name\")";
+
+// A row with only its first cell filled that is no heading, total, balance or date: an account heading without its code.
+pub(super) fn lacks_code(first: &str, others: bool) -> bool {
+    let word = ["opening balance", "closing balance", "net movement"]
+        .iter()
+        .any(|w| first.eq_ignore_ascii_case(w));
+    !others
+        && !first.is_empty()
+        && !word
+        && !first.starts_with("Total ")
+        && !first.starts_with('=')
+        && day_number(first).is_none()
+}
+
 // A Date cell: the day the workbook reader wrote for a date-formatted cell, as 2026-10-06.
-fn day_number(text: &str) -> Option<Date> {
+pub(super) fn day_number(text: &str) -> Option<Date> {
     date(text.trim(), "%Y-%m-%d")
 }
 
 impl Reader<'_> {
-    fn cash(&self, text: &str, line: usize) -> Result<i64, Error> {
+    pub(super) fn cash(&self, text: &str, line: usize) -> Result<i64, Error> {
         if text.is_empty() {
             return Ok(0);
         }
@@ -84,29 +112,99 @@ impl Reader<'_> {
             .ok_or_else(|| at(line, "a debit or credit is not an amount Quarter can read"))
     }
 
-    fn told(&self, minor: i64) -> String {
+    // A line's Debit or Credit cell: an amount, or nothing. A formula is never read as an amount.
+    pub(super) fn line_cash(
+        &self,
+        row: &[String],
+        col: usize,
+        label: &str,
+        line: usize,
+    ) -> Result<i64, Error> {
+        let text = cell(row, Some(col));
+        if text.starts_with('=') {
+            return Err(at(
+                line,
+                &format!(
+                    "the {label} of this row is a formula; a formula is never read as an amount"
+                ),
+            ));
+        }
+        self.cash(text, line)
+    }
+
+    // A line dated outside the period the report's title states is refused, naming the row and the period.
+    pub(super) fn in_period(&self, day: Date, line: usize) -> Result<(), Error> {
+        match stated(self.head.title) {
+            Some((from, to)) if day < from || day > to => Err(at(
+                line,
+                &format!(
+                    "the line is dated {day}, outside the report's period ({from} to {to}); a line outside the period is refused"
+                ),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn told(&self, minor: i64) -> String {
         let text = major(u128::from(minor.unsigned_abs()), places(&self.currency));
         if minor < 0 { format!("-{text}") } else { text }
     }
 
+    // A summary row's Debit less Credit, or None when either cell is a formula: a formula is never a stated figure,
+    // whatever value it saved.
+    pub(super) fn stated(
+        &self,
+        row: &[String],
+        at_debit: usize,
+        line: usize,
+    ) -> Result<Option<i64>, Error> {
+        let (dr, cr) = (cell(row, Some(at_debit)), cell(row, Some(at_debit + 1)));
+        if dr.starts_with('=') || cr.starts_with('=') || (dr.is_empty() && cr.is_empty()) {
+            return Ok(None);
+        }
+        let net = self.cash(dr, line)?.checked_sub(self.cash(cr, line)?);
+        net.map(Some)
+            .ok_or_else(|| at(line, "the amount is too large"))
+    }
+
     // An account's Total row: its debit and credit each the lines' sum, as a SUM over exactly its lines, one cell
-    // naming its one line (or its one zero row), or a stated amount.
-    fn part_total(&self, line: usize, row: &[String], part: &Part) -> Result<(), Error> {
+    // naming its one line (or its one zero row), or a stated amount. A formula of any other shape is not stated, and
+    // is not checked.
+    fn part_total(&self, line: usize, row: &[String], part: &mut Part) -> Result<(), Error> {
         for (col, want, side) in [
             (DEBIT, part.debits, "debit"),
             (CREDIT, part.credits, "credit"),
         ] {
             let text = cell(row, Some(col));
             let ok = if let Some(f) = text.strip_prefix('=') {
+                part.totals_formula = true;
                 let one = match (part.span, part.zero.as_slice()) {
                     (Some((a, b)), _) if a == b => Some(a),
                     (None, [z]) => Some(*z),
                     _ => None,
                 };
-                summed(f, col) == part.span || (one.is_some() && referenced(f, col) == one)
+                let shaped = summed(f, col).is_some() || referenced(f, col).is_some();
+                !shaped
+                    || summed(f, col) == part.span
+                    || (one.is_some() && referenced(f, col) == one)
             } else {
                 self.cash(text, line)? == want
             };
+            if !ok && text.starts_with('=') {
+                let rows = match (part.span, part.zero.as_slice()) {
+                    (Some((a, b)), _) if a != b => format!("rows {a} to {b}"),
+                    (Some((a, _)), _) => format!("row {a}"),
+                    (None, [a, ..]) => format!("row {a}"),
+                    (None, []) => "none".to_owned(),
+                };
+                return Err(at(
+                    line,
+                    &format!(
+                        "Total for {} is {text} but the account's lines are {rows}",
+                        crate::mask(&part.heading)
+                    ),
+                ));
+            }
             if !ok {
                 return Err(at(
                     line,
@@ -165,8 +263,14 @@ impl Reader<'_> {
                     credits: 0,
                     zero: Vec::new(),
                     total: None,
+                    open_formula: false,
+                    totals_formula: false,
+                    closing: Fig::Absent,
                 });
                 continue;
+            }
+            if lacks_code(first, others) {
+                return Err(at(line, NO_CODE));
             }
             let Some(part) = parts.last_mut() else {
                 return Err(at(line, "the row comes before any account heading"));
@@ -178,12 +282,14 @@ impl Reader<'_> {
                 "no Total row ends the report, so Quarter cannot tell the file is whole; export the full report again",
             ));
         }
-        if lines.is_empty() {
-            return Err(refuse("the report holds no transaction line"));
+        // Every account saying "No transactions" is a report with no record, not a refusal; no account is.
+        if parts.is_empty() {
+            return Err(refuse("the report holds no account"));
         }
         self.carry(book, &parts, &lines, zero_rows)
     }
 
+    #[allow(clippy::too_many_lines)]
     // One row of an account's part: its Opening Balance, a line, a zero row, its Total row or its Closing Balance.
     fn part_row(
         &self,
@@ -204,13 +310,6 @@ impl Reader<'_> {
             part.total = Some(line);
             return Ok(());
         }
-        let (dr, cr) = (
-            self.cash(cell(row, Some(DEBIT)), line)?,
-            self.cash(cell(row, Some(CREDIT)), line)?,
-        );
-        let net = dr
-            .checked_sub(cr)
-            .ok_or_else(|| at(line, "the amount is too large"))?;
         if part.total.is_some() {
             if !first.eq_ignore_ascii_case("closing balance") {
                 return Err(at(
@@ -218,7 +317,17 @@ impl Reader<'_> {
                     &format!("a row comes after the Total row of {name}"),
                 ));
             }
-            let want = part.opening.map_or(0, |(o, _)| o) + part.debits - part.credits;
+            let Some(net) = self.stated(row, DEBIT, line)? else {
+                part.closing = Fig::Formula;
+                return Ok(());
+            };
+            part.closing = Fig::Stated;
+            // An opening that is a formula, blank or has no row at all is not stated: nothing is left to check the
+            // closing against, and no opening is guessed.
+            let Some((opening, _)) = part.opening else {
+                return Ok(());
+            };
+            let want = opening + part.debits - part.credits;
             if net != want {
                 return Err(at(
                     line,
@@ -232,15 +341,29 @@ impl Reader<'_> {
             return Ok(());
         }
         if first.eq_ignore_ascii_case("opening balance") {
-            if part.opening.is_some() || part.span.is_some() || !part.zero.is_empty() {
+            if part.opening.is_some()
+                || part.open_formula
+                || part.span.is_some()
+                || !part.zero.is_empty()
+            {
                 return Err(at(
                     line,
                     &format!("the Opening Balance of {name} is not its first row"),
                 ));
             }
-            part.opening = Some((net, line));
+            match self.stated(row, DEBIT, line)? {
+                Some(net) => part.opening = Some((net, line)),
+                None => part.open_formula = true,
+            }
             return Ok(());
         }
+        let (dr, cr) = (
+            self.line_cash(row, DEBIT, "Debit", line)?,
+            self.line_cash(row, CREDIT, "Credit", line)?,
+        );
+        let net = dr
+            .checked_sub(cr)
+            .ok_or_else(|| at(line, "the amount is too large"))?;
         if first.is_empty()
             && cell(row, Some(2)).eq_ignore_ascii_case(NOTHING)
             && dr == 0
@@ -251,6 +374,14 @@ impl Reader<'_> {
             return Ok(());
         }
         let Some(day) = day_number(first) else {
+            if first.starts_with('=') {
+                return Err(at(
+                    line,
+                    &format!(
+                        "the Date of the row under {name} is a formula; a formula is never read as a date"
+                    ),
+                ));
+            }
             return Err(at(
                 line,
                 &format!(
@@ -259,6 +390,7 @@ impl Reader<'_> {
                 ),
             ));
         };
+        self.in_period(day, line)?;
         part.span = Some(part.span.map_or((line, line), |(a, _)| (a, line)));
         part.debits = part
             .debits
@@ -297,21 +429,21 @@ impl Reader<'_> {
             let text = cell(row, Some(col));
             let ok = if let Some(f) = text.strip_prefix('=') {
                 let own = letters(col);
-                let named: Option<Vec<usize>> = f
-                    .trim()
-                    .to_ascii_uppercase()
+                let up = f.trim().to_ascii_uppercase();
+                let list = up
                     .strip_prefix("SUM(")
                     .and_then(|f| f.strip_suffix(')'))
-                    .and_then(|list| {
-                        list.split(',')
-                            .map(|r| {
-                                r.trim()
-                                    .strip_prefix(own.as_str())
-                                    .and_then(|n| n.parse().ok())
-                            })
-                            .collect::<Option<Vec<usize>>>()
-                    });
-                named.is_some_and(|mut n| {
+                    .unwrap_or(&up);
+                let named: Option<Vec<usize>> = list
+                    .split(',')
+                    .map(|r| {
+                        r.trim()
+                            .strip_prefix(own.as_str())
+                            .and_then(|n| n.parse().ok())
+                    })
+                    .collect();
+                // A formula of any other shape is not stated, and is not checked.
+                named.is_none_or(|mut n| {
                     n.sort_unstable();
                     n == totals
                 })
@@ -376,6 +508,9 @@ impl Reader<'_> {
                 })
             })
             .collect();
+        book.xero = Some(json!({"format": super::ledger_detail::FORMAT_AT,
+            "accounts": parts.iter().map(|p| super::ledger_detail::head_of(&p.account, &p.heading,
+                (p.opening.is_some(), p.open_formula), p.closing, p.totals_formula)).collect::<Vec<_>>()}));
         if !book.openings.is_empty() {
             let (from, _) = stated(self.head.title).ok_or_else(|| {
                 refuse("the report's title does not say its period, so its opening balances have no day")
