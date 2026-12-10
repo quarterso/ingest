@@ -704,6 +704,40 @@ fn two_invoices_the_same_day_are_two_entries_unless_no_reference_splits_them() {
     );
 }
 
+// (z) Two invoices whose lines carry References, but not ones that split them into balancing parts (the two tax lines
+// share one reference): nothing is guessed. The six lines are one entry, listed in `merged` with exactly their rows,
+// the day, the source and the note, and every line is still its own record citing its own row.
+#[test]
+fn two_invoices_that_references_cannot_split_into_balancing_parts_stay_merged() {
+    let g = read("gl-two-invoices-shared-tax-reference.xlsx");
+    head_says(&g, GL);
+    let want = [
+        (8, "Accounts Receivable", 33000),
+        (9, "Accounts Receivable", 44000),
+        (16, "Sales Tax", -3000),
+        (17, "Sales Tax", -4000),
+        (24, "Studio Sales", -30000),
+        (25, "Studio Sales", -40000),
+    ];
+    let got = seen(&g);
+    assert_eq!(got.len(), want.len(), "six records, one per line");
+    for (s, w) in got.iter().zip(want) {
+        assert_eq!((s.0, s.2.as_str(), s.3), (w.0, "2026-11-18", w.2));
+        assert!(s.1.contains(w.1), "row {}: the account", s.0);
+    }
+    assert_eq!(entries(&g), [vec![8, 9, 16, 17, 24, 25]], "one entry");
+    let m = merged(&g);
+    assert_eq!(m.len(), 1, "one merged entry");
+    assert_eq!(m[0]["rows"], serde_json::json!([8, 9, 16, 17, 24, 25]));
+    assert_eq!(m[0]["date"], "2026-11-18");
+    assert_eq!(m[0]["source"], "Receivable Invoice");
+    assert_eq!(
+        m[0]["note"],
+        "the file does not show which lines belong together"
+    );
+    assert_eq!(one_sided(&g).len(), 0, "nothing one-sided");
+}
+
 // Split plus stray: exactly one set of lines nets to zero, so it is one entry and the stray is one-sided.
 #[test]
 fn a_split_payment_with_a_stray_line_is_one_entry_and_the_stray_is_one_sided() {
@@ -790,6 +824,7 @@ fn every_round_two_fixture_exists() {
         "gl-thirteen-lines-unbalanced.xlsx",
         "gl-sum-contradicts.xlsx",
         "gl-outside-period.xlsx",
+        "gl-two-invoices-shared-tax-reference.xlsx",
     ] {
         assert!(Path::new(&fixture(name)).exists(), "a round 2 fixture");
     }

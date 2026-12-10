@@ -468,6 +468,23 @@ def invoices():
         g.finish(name)
 
 
+# (z) Two invoices the same day (330.00 and 440.00) whose References do not split them into balancing parts: each
+# receivable and revenue line carries its invoice number, but both tax lines carry one shared tax reference. By
+# Reference the groups net to 30.00, 40.00 and -70.00, none to zero, so nothing is guessed: one entry, listed as merged.
+def invoices_shared_tax_reference():
+    a, t, sl = [], [], []
+    for total, ref in ((D(330), "INV-7301"), (D(440), "INV-7302")):
+        tax = total / 11
+        a.append((d(18), RI, "Invoice: Birch Lane Florist", ref, total, f"{TAX}, {SALES}"))
+        t.append((d(18), RI, "Invoice: Birch Lane Florist", "TAX-NOV-18", -tax, AR))
+        sl.append((d(18), RI, "Invoice: Birch Lane Florist", ref, -(total - tax), AR))
+    g = Ledger()
+    g.account(AR, 0, a)
+    g.account(TAX, 0, t)
+    g.account(SALES, 0, sl)
+    g.finish("gl-two-invoices-shared-tax-reference.xlsx")
+
+
 # (u) A split payment plus a stray bank line whose receivable side is missing: bank 100.00 and 50.00 against receivable
 # 60.00 and 40.00. Exactly one set nets to zero (100 - 60 - 40): one entry of three lines; the 50.00 is one-sided.
 def split_plus_stray():
@@ -526,7 +543,8 @@ for make in (all_row_kinds, formula_total_no_cache, one_sided, closing_disagrees
              running_balance, identical_payments, split_payment,
              two_split_payments, text_date, account_transactions, invoice_unbalanced, pair_unbalanced, no_opening_row,
              related_lower_case, line_formulas, date_formula, only_no_transactions, uncoded_heading, invoices,
-             split_plus_stray, split_plus_stray_ambiguous, subset_limit, gl_sum_contradicts, outside_period):
+             split_plus_stray, split_plus_stray_ambiguous, subset_limit, gl_sum_contradicts, outside_period,
+             invoices_shared_tax_reference):
     make()
 
 # The same report with the debit Total hand-edited to stop a row short of the account's lines (rows 9 to 11).
