@@ -4,6 +4,8 @@ All notable changes to Quarter Ingest are recorded here. The format follows [Kee
 
 ## [Unreleased]
 
+## 0.3.11 (2026-12-09)
+
 ### Added
 
 - **Xero's General Ledger Detail reads as ledger lines, and Account Transactions reads its real export.** Summary rows (Opening Balance, `Total <account>`, Net movement, Closing Balance, the final Total) are structure, "No transactions within this period" is an account with no lines, and dates written as Excel day numbers read as dates. A formula is never a stated figure: a typed Total, Net movement or Closing Balance is checked against the lines (a disagreement refuses the file, naming the row), a formula one is "not stated" and not checked, and the head line says `computed`, `opening not stated` or `closing not stated` for each account. A transaction's two sides are paired by date, source and Related account, never by Reference alone, and lines whose other side is not in the file are listed in the head line as `one_sided` with their rows. Both formats name themselves (`format`) in the head line. The record contract (`quarter-files-read/1`), `schema_version` and `schema_sha256` do not move: the records are the existing `ledger_line` and `opening_balance_line`, and the additions are in the head line. Before, both Xero ledger exports were refused.
